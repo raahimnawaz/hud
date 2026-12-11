@@ -1,92 +1,90 @@
 # HUD
 
-A systems console for engineering work. Not an app launcher — a single surface
+A systems console for engineering work. Not an app launcher: a single surface
 that holds the state of your projects, the processes running on your machine,
 and the hardware designs in your repos, and lets you act on all three without
-leaving the keyboard.
+leaving the keyboard. One Rust binary, about 3 MB, that also runs from a USB
+stick on a machine that has never seen it.
 
-![HUD](docs/main-lattice.svg)
+![HUD](docs/main.svg)
 
 ```bash
 git clone https://github.com/raahimnawaz/hud && cd hud
-./run                    # start hud (needs uv; the script says how to get it)
+./run                    # build and start hud (needs Rust; the script says how to get it)
 ./run install            # optional: a `hud` command you can run from anywhere
 ```
 
 `./run help` lists the rest: `stick` builds a portable hud, `test` runs the
-tests, `update` pulls the latest and refreshes packages. To try it without
-cloning: `uvx --from git+https://github.com/raahimnawaz/hud hud`.
+tests, `update` pulls the latest and rebuilds. To install without cloning:
+`cargo install --git https://github.com/raahimnawaz/hud`.
 
-### The Rust build
-
-hud is being rewritten in Rust in [`rs/`](rs/), and the Rust build will replace
-the Python one. It already does everything below, and it adds:
-
-- **Live vitals** in the left column: a bar for each CPU core, CPU history,
-  memory, network in and out, and the top processes, sampled once a second.
-- **Your machines on the sphere.** hud's own hosts, the hosts in
-  `~/.ssh/config` and running Tailscale peers become points linked to this
-  one. Reachability is a plain TCP connect to the SSH port: nothing logs in.
-- **A file browser** (F2): an icon grid of the selected project's folder, with
-  the disks it lives on underneath. Opening a file goes through the same gate
-  as every other action.
-- **A terminal** (F3): a real shell in the selected project. In observe mode
-  it waits for the unlock. From a stick it skips the host's startup files and
-  keeps its history on the stick, and every shell is in the audit log.
-
-```bash
-./run rs             # build and start the Rust hud (needs cargo)
-./run rs-stick DIR   # a portable Rust hud: 2.6 MB, against 25 MB for Python
-./run rs-test        # its tests
-```
-
-It reads the same config, catalogue and stick files as the Python build, so
-one stick works with either. Measured on an M-series Mac, with the sphere
-animating at 20 fps, the Rust process uses **4.8%** of one core (0.58 s of
-CPU in 12 s) and about 11 MB of memory. This counts hud's own process only,
-not the git and tool probes it starts.
-
-The terminal profile in `config/ghostty-hud` uses **Fira Mono**, the open
-font eDEX-UI used for its terminal (`brew install --cask
-font-fira-mono-nerd-font`).
+The screenshots come from a folder of made-up demo projects, rendered by hud
+itself (`hud --snapshot 150x42 --svg FILE`).
 
 ---
 
-## What it actually solves
+## What it does
 
-### Non-blocking async execution
+### One screen
 
-The rendering loop is never allowed to stall. Every data source — `git status`
-across ten repos, a process table scan, a `docker ps`, a schematic parse — runs
-in a Textual Worker on its own interval, over `asyncio.create_subprocess_exec`,
-under a bounded semaphore. The UI thread only ever composites.
+- **Left column:** the sphere, with this machine and the machines you work
+  with; a clock; a bar for each CPU core and CPU history; memory; network in
+  and out; the busiest processes. Sampled once a second.
+- **Middle:** your projects, and under them a pane with three tabs: the
+  selected project's **detail**, its **files**, and a **terminal** in it.
+- **Right:** the tools you have installed, what they are doing, and what
+  their own CLIs report.
 
-This is enforced structurally, not by convention: plugins return `Action`
-objects and never touch a subprocess themselves, so there is no path by which a
-slow provider can reach the render path.
+### Projects
 
-Measured on an M-series Mac:
+Every git repo under your project roots becomes a project, with
+capabilities read off disk: `install/setup.bash` means ROS 2,
+`docker-compose.yml` means containers, `worlds/*.wbt` means Webots,
+`.kicad_sch` means a board. `projects.yaml` exists to override or combine,
+never to get started.
 
-| State | CPU (one core) |
-|---|---|
-| Visible, sphere animating at 20fps | **15–19%** |
-| Visible, sphere disabled | **1.7%** |
-| Hidden behind the hotkey | **0.6%** |
+Extra checkouts of the same repo don't get rows of their own: `git worktree`
+folders (found through their shared `.git`) and second clones (same `origin`)
+fold into the main repo's row, shown as `main +1`. The detail lists those
+checkouts with their branch and state, and the repo's branches newest first,
+with ● marking any branch checked out somewhere. On the reference machine, 29
+repo folders become 20 projects. Git runs with `--no-optional-locks`, so
+looking at a repo never rewrites its index.
 
-Both the animation and every plugin timer stop on `AppBlur` and resume with an
-immediate refresh on `AppFocus` — the console spends most of its life hidden,
-and polling for data nobody is reading is the one genuinely wasteful thing it
-could do. Finding that number is also what surfaced a feedback loop where
-redrawing a table re-emitted its own selection event: **27 polls in 5 seconds
-against a 5-second interval.**
+`Engage` composes the launch, including the thing that trips people up: a ROS 2
+overlay can only be sourced *by the shell that will use it*, so it goes on the
+launched shell's command line, not into a background step.
 
-### Hardware automation — direct schematic parsing
+### Files and the terminal
 
-`.kicad_sch` and `.kicad_pcb` are read **directly**, via a purpose-built
-S-expression reader (`hud/plugins/hardware/sexpr.py`). No `kicad-cli`, no
-subprocess, no GUI toolkit load — and critically, **no KiCad installation
-required**. The machine reviewing a design is often not the machine that
-authored it.
+![Files](docs/files.svg)
+
+Press `2` for an icon grid of the selected project's folder, with the disks
+it lives on underneath. Enter opens a folder or a file, ⌫ goes up, `.` shows
+hidden files, `o` reveals the file in Finder. Opening a file goes through the
+same confirmation and audit path as every other action.
+
+![Terminal](docs/terminal.svg)
+
+Press `3` for a real shell in the selected project, on its own
+pseudo-terminal: colours, full-screen programs and scrollback
+(shift+PageUp) work. Inside it every key belongs to the shell; `ctrl+]`
+leaves. On a stick in observe mode it waits for the unlock, it skips the
+host's shell startup files, and it keeps its history on the stick.
+
+### Your machines on the sphere
+
+hud's own hosts, the hosts in `~/.ssh/config` and running Tailscale peers
+become points on the sphere, linked to this one, with a list underneath.
+Reachability is a plain TCP connect to the SSH port: nothing logs in and
+nothing runs remotely. Each machine keeps the same spot between scans.
+
+### Hardware: direct schematic parsing
+
+`.kicad_sch` and `.kicad_pcb` are read **directly**, with a purpose-built
+S-expression reader (`src/kicad/sexpr.rs`). No `kicad-cli`, no subprocess,
+and **no KiCad installation required**. The machine reviewing a design is
+often not the machine that authored it.
 
 Selecting a project with a schematic in it gives you an orderable BOM inline:
 
@@ -103,40 +101,20 @@ BOM  1 unfootprinted   7 parts · 5 unique · 2 sheet(s)
 The parser handles the cases that make the difference between a BOM you can
 order from and one an assembler bounces:
 
-- **Hierarchical sheets are followed** — a BOM covering only the root sheet is
+- **Hierarchical sheets are followed.** A BOM covering only the root sheet is
   worse than no BOM.
-- **The root sheet is resolved structurally** — it is the sheet no other sheet
+- **The root sheet is resolved structurally.** It is the sheet no other sheet
   references. Filesystem order is not a guide, and picking wrong silently
   produces a BOM for a fragment of the board.
-- **Power symbols (`#PWR`, `#FLG`) are excluded** — annotations, not parts.
-- **`lib_symbols` definitions are excluded** — library entries are not instances.
+- **Power symbols (`#PWR`, `#FLG`) are excluded.** Annotations, not parts.
+- **`lib_symbols` definitions are excluded.** Library entries are not instances.
 - **Manufacturing readiness is one flag**: every part has a footprint, or it
   names the ones that don't.
 
-### Project workspaces
+### Process telemetry and app probes
 
-A project bundles repos, apps, containers, and sim/PCB files, so "start working
-on the gesture bot" is one action instead of six windows. Every git repo becomes
-a project automatically, with capabilities read off disk — `install/setup.bash`
-means ROS 2, `docker-compose.yml` means containers, `worlds/*.wbt` means Webots.
-`projects.yaml` exists to override or combine, never to get started.
-
-Extra checkouts of the same repo don't get rows of their own: `git worktree`
-folders (found through their shared `.git`) and second clones (same `origin`)
-fold into the main repo's row, shown as `qss-mpcc +6`. Selecting a project
-lists those checkouts with their branch and state, and the repo's local
-branches newest first, with ● marking any branch that is checked out
-somewhere. On the reference machine, 29 repo folders become 20 projects.
-
-`Engage` composes the launch, including the thing that trips people up: a ROS 2
-overlay can only be sourced *by the shell that will use it*, so it goes on the
-launched shell's command line, not into a background step.
-
-### Process telemetry
-
-Per-process CPU, RSS, thread count, and uptime for every tracked application,
-sampled from cached `psutil.Process` handles so `cpu_percent()` reports a real
-delta rather than `0.0` forever. Plus declarative per-app probes in YAML:
+CPU, memory and uptime for every tracked application, plus declarative
+per-app probes in YAML:
 
 ```yaml
 inspect:
@@ -146,7 +124,26 @@ inspect:
 ```
 
 Probes run for the **selected** app only. A dead daemon renders
-`daemon not running`, never a traceback — degradation is a first-class state.
+`daemon not running`, never a traceback: degradation is a first-class state.
+
+### Never stalls, and rests when hidden
+
+The screen is drawn on one thread and never waits on anything. Git across
+every repo, the process table, app probes, machine checks and the vitals each
+run on their own thread and post finished snapshots; actions run on threads
+of their own and report back. When the terminal window goes to the
+background, the sphere stops and every sampler and scanner rests; focus
+coming back refreshes everything at once.
+
+Measured on an M-series Mac (hud's own process; the git and tool commands it
+starts are not counted):
+
+| State | CPU (one core) | Memory |
+|---|---|---|
+| Visible, sphere animating at 20 fps | **3.6–5.6%** over four runs | 12–15 MB |
+| Window in the background | **0.5%** | |
+
+The Python version this replaced used 15–21% visible, and 56 MB.
 
 ---
 
@@ -156,7 +153,7 @@ The design rests on one decision: **`Host` (where a command runs) and
 `Platform` (how it is expressed) are orthogonal.**
 
 ```
-Host        LocalHost | SSHHost         — the transport
+Host        Local | Ssh                 — the transport
 Platform    MacOS | Linux | Windows     — the command vocabulary
 Target      = (Host, Platform)
 ```
@@ -188,7 +185,8 @@ console never handles a password.**
 The security property is what it refuses to do: it never prompts for, parses,
 stores, or transmits a credential. It shells out to the system `ssh` with a
 `~/.ssh/config` alias and lets OpenSSH authenticate against your agent.
-`hosts.toml` holds an alias string and nothing else. `ControlMaster`
+A host in `config.toml` (`[hosts.workstation]`) holds an alias and nothing
+else. `ControlMaster`
 multiplexing is mandatory, not an optimization — a polling TUI would otherwise
 pay a full handshake per refresh. `allow_power` defaults to **false** per host.
 
@@ -197,7 +195,8 @@ pay a full handshake per refresh. `allow_power` defaults to **false** per host.
 ~90 engineering tools across CAD, EDA, robotics, embedded, networking, CAE, ML,
 numerical, vision, fabrication, and dev. Absent tools are hidden but stay
 loaded, so installing something later makes it appear on the next refresh.
-Adding one is a few lines of YAML and no Python:
+Adding one is a few lines of YAML and no code. Put your own in `apps.yaml`
+in the config folder; an entry with the same `id` replaces the shipped one.
 
 ```yaml
 - id: kicad
@@ -211,56 +210,54 @@ Adding one is a few lines of YAML and no Python:
 
 ## Status
 
-**Verified on macOS:** 17/17 end-to-end checks, including that a cancelled
-shutdown confirm executes nothing at all, and 9/9 schematic-parser checks
-against a hierarchical fixture.
-
 ```bash
-./run test           # 27 tests, no KiCad or network required
+./run test           # 41 tests, no KiCad or network required
 ```
 
+Three of them run the real binary end to end against a fresh stick and an
+empty `HOME`: an unknown machine runs nothing and writes nothing; unlocking
+runs the action, logs both and is remembered; a stick with one changed byte
+refuses to start. The rest cover the parser, the gates, git parsing, the
+shell and the file browser.
+
 **Portable mode (built, macOS only so far).** Build a stick, or any folder,
-with `./run stick /Volumes/HUD`, then start hud with
-that folder's `hud.command`. From source, use `uv run hud --portable /Volumes/HUD`.
+with `./run stick /Volumes/HUD`, then start hud with that folder's
+`hud.command`. A built hud can also copy itself: `hud --make-stick DIR`.
 What is verified:
 
-- **Nothing is written to the host.** Config, caches, state, the audit log and
-  SSH sockets all go under `hud-data/` on the stick. Two end-to-end tests run
-  hud headless with `HOME` set to an empty folder, run an action, and check
-  that the folder is still empty afterwards. The built binary was also launched
-  by hand the same way and left the folder empty.
+- **Nothing is written to the host.** Config, caches, state, the audit log,
+  shell history and SSH sockets all go under `hud-data/` on the stick. The
+  end-to-end tests check that the fake `HOME` is still empty afterwards.
 - **Observe mode.** On a machine this stick has not been unlocked on, hud shows
   everything but runs nothing until you type the machine's name. That covers
-  other programs' tools too: the Systems panel's app probes (`code
-  --version` and the like) pause, because those tools write their own logs to
-  the host. VS Code's `--version` alone leaves 14 files under `~/Library` and
-  `~/.vscode`, which the end-to-end test caught. `git` keeps running so the
-  Projects panel still works, with `--no-optional-locks` so it never rewrites
-  a repo's index. Refusing
-  runs nothing and is logged. Unlocking is remembered (as a hashed machine ID)
-  for later sessions.
+  other programs' tools too: the app probes (`code --version` and the like)
+  pause, because those tools write their own logs to the host. VS Code's
+  `--version` alone leaves 14 files under `~/Library` and `~/.vscode`. The
+  terminal waits for the unlock too. Refusing runs nothing and is logged.
+  Unlocking is remembered (as a hashed machine ID) for later sessions.
 - **The audit log.** `hud-data/audit.log` gets one JSON line per action: time,
   machine, user, target, the exact argv, danger level and outcome (done,
-  failed, cancelled, denied, blocked). Each line is fsynced before the result
-  is shown.
+  failed, cancelled, denied, blocked, unlocked). Each line is fsynced before
+  the result is shown. Every shell opened is logged too; what is typed in it
+  is not.
 - **The tamper check.** `manifest.json` holds a SHA-256 for every bundled
   file. A stick with one changed byte refuses to start. This catches
   corruption and casual edits, not an attacker who can also rewrite the
   manifest. That needs a signature (still to do).
-- **The size.** The macOS arm64 bundle is 25 MB.
+- **The size.** The macOS arm64 binary is 2.8 MB.
 
-**Not implemented — do not read the sections above as claiming these:**
+**Not implemented. Do not read the sections above as claiming these:**
 
 - **GPU / VRAM telemetry.** There is no `nvidia-smi` on Apple Silicon, so this
   is inherently remote. A catalogue entry shells `nvidia-smi --query-gpu` but
   has never been run.
 - **Docker socket streaming.** Container data comes from the `docker` CLI, not
   the socket. Fine at a 5-second interval; not "streaming".
-- **`SSHHost`** is implemented but untested against a live remote.
+- **SSH hosts** are implemented but untested against a live remote.
 - **Linux and Windows platform backends** are written against documented
   behaviour and have not been run on real hosts.
 - **Gerber export / manufacturing packaging.**
-- **In-console project creation** — projects are auto-derived or declared in
+- **In-console project creation.** Projects are auto-derived or declared in
   YAML; there is no creation form.
 - **The rest of portable mode:** Windows and Linux builds, code signing and
   a signed manifest, change with rollback, a measured cold start, and a run
@@ -276,9 +273,8 @@ What is verified:
 Today hud is a console you install on your own machine. The plan makes it a
 console you carry: it lives on a USB stick, runs on whatever computer you plug
 into, starts read-only there, makes every change reviewable and reversible,
-and leaves nothing behind. About a third of it exists (the console, plugins,
-Danger gates, the Host × Platform split, projects, the KiCad parser);
-everything from the stick onward is planned, and the steps below say what
+and leaves nothing behind. The console, the Danger gates, the Host × Platform split, projects, the
+KiCad parser and the first slice of the stick exist; the rest is planned, and the steps below say what
 "done" means for each.
 
 **On the stick:**
@@ -286,7 +282,7 @@ everything from the stick onward is planned, and the steps below say what
 ```
 STICK/
 ├── hud.command  hud.sh  hud.bat     one launcher per OS
-├── bin/         hud for each OS     self-contained, signed, no Python needed
+├── bin/         hud for each OS     one self-contained binary each, signed
 ├── vm/          NixOS image         + a VM runner per OS (the sidecar)
 ├── nix-cache/   package cache       the projects' pinned toolchains, for offline use
 ├── hud-data/    (encrypted)         config, projects, hosts, drive rules
@@ -302,7 +298,7 @@ STICK/
    `ControlPath`.
 3. An unknown host gets **observe mode**: everything visible, nothing runs
    until you type a confirmation that names the host.
-4. Plugins survey the host on their own intervals: which catalogue tools
+4. Scanners survey the host on their own intervals: which catalogue tools
    are installed, what is running, which projects exist, which drives and
    boards are attached.
 
@@ -366,8 +362,8 @@ runs from a network share, or the stick is only used to reach your own
 workstation over SSH (step 2).
 
 **Built so far** (see Status): the stick layout and launchers, redirecting
-every write to the stick, observe mode, the audit log, and the hash manifest,
-all on macOS. **Still to do:** Windows and Linux bundles, code signing and a
+every write to the stick, observe mode, the audit log, the hash manifest and
+a terminal that keeps its history on the stick, all on macOS. **Still to do:** Windows and Linux bundles, code signing and a
 *signed* manifest, no secrets at rest, change with rollback, the trackside
 profile, and a measured cold start.
 
@@ -375,17 +371,15 @@ What it takes:
 
 - **A self-contained bundle per OS.** One folder at the stick root:
   `hud.command` (macOS), `hud.sh` (Linux), `hud.bat` (Windows), each
-  starting a standalone binary for that OS and CPU. The binaries are built
-  in CI with PyInstaller or Nuitka over a standalone Python, so the host
-  needs no Python, no `uv` and no network. Windows comes first in practice:
+  starting the hud binary for that OS and CPU. Rust makes this one
+  self-contained file per target (about 3 MB), built in CI, so the host
+  needs nothing installed and no network. Windows comes first in practice:
   most team and lab machines run it, and that backend is still unexercised
   (step 8).
-- **Everything lives on the stick.** `HUD_CONFIG_DIR` already exists; portable
-  mode sets it to `<stick>/hud-data/` and also redirects every other write:
-  Textual's cache, Python bytecode (`PYTHONDONTWRITEBYTECODE`), logs, and the
-  SSH `ControlPath`, which today goes to `~/.ssh/` on the host. Done when a
-  session on a clean VM leaves no new files outside the stick, checked by
-  diffing the filesystem before and after.
+- **Everything lives on the stick.** Done for config, state, logs, shell
+  history and the SSH `ControlPath`, and tested against an empty `HOME`.
+  Still to do: a session on a clean VM that leaves no new files outside the
+  stick, checked by diffing the filesystem before and after.
 - **Signed and verified.** Code-sign the binaries (Apple Developer ID plus
   notarization, Authenticode on Windows) so endpoint protection and
   Gatekeeper accept them, and ship a signed manifest of file hashes that hud
@@ -416,7 +410,7 @@ What it takes:
   measured. Eject is refused while a copy or flash is still running, and logs
   are flushed before hud reports it safe.
 
-Done when: on a clean Windows VM and a clean macOS VM with no Python, the
+Done when: on a clean Windows VM and a clean macOS VM, the
 stick launches hud in under 2 s, runs a project action and a reverted file
 change with both in the audit log, and leaves nothing on the host.
 
@@ -424,7 +418,7 @@ change with both in the audit log, and leaves nothing on the host.
 
 Everything remote is gated behind this, and it is the single biggest gap
 between what the architecture supports and what has actually been run.
-`SSHHost` and the `Host` × `Platform` seam exist; what is missing is a real
+`Host::Ssh` and the `Host` × `Platform` seam exist; what is missing is a real
 target. On the reference setup that means `sshd` inside WSL 2 plus Tailscale —
 Tailscale specifically, because WSL 2 sits behind NAT and the alternative is a
 `netsh interface portproxy` rule and a forwarded router port, which is worse
@@ -440,7 +434,7 @@ cleanly instead of raising.
 A small Linux VM shipped on the stick: a NixOS image built in CI from its
 own repo, so every stick carries the same system (about 300 MB before any
 project toolchains) that hud starts and then talks to as an
-`SSHHost`, so it appears in the console as a second machine next to the
+SSH host, so it appears in the console as a second machine next to the
 host. It gives every host the same Linux toolchain, including SocketCAN for
 USB CAN adapters, serial tools and flashing, without a reboot. It starts
 from a clean snapshot each session, and it sees the host's files only
@@ -472,7 +466,7 @@ the same store paths.
 
 ### 4. Project environments and persistent sessions
 
-**Environments.** The projects plugin already reads capabilities off disk;
+**Environments.** The projects panel already reads capabilities off disk;
 `flake.nix` becomes one. Such a project gets **Enter environment**, which
 runs `nix develop` on the chosen target (sidecar or workstation), pinned by
 its `flake.lock`. Projects without a flake keep working as today.
@@ -492,24 +486,21 @@ Done when: a build started from hud keeps running after hud quits, hud
 reattaches to it on restart and shows its output, and Engage produces the
 same layout on the sidecar and on the workstation.
 
-### 5. Commit the safety tests
+### 5. The rest of the safety tests
 
-The schematic parser has real tests because it is pure and machine-independent.
-The async layer, the confirmation gates and the catalogue rely on end-to-end
-scripts run by hand, and the "17/17 checks" above are not in the repo. The
-confirmation gates come first: "a cancelled shutdown executes nothing" is the
-one property where a regression is unacceptable, and portable mode adds two
-more of the same kind. "Observe mode runs nothing" is now tested
-(`tests/test_portable.py`). "A revert restores the file byte for byte" is not
-tested yet.
+Observe mode, the unlock and the tamper check are tested end to end against
+the real binary (`tests/safety.rs`), and the gates' rules are unit-tested.
+Still missing: "a cancelled shutdown confirm executes nothing", driven
+through the real binary the same way, and "a revert restores the file byte
+for byte", which waits on change-with-rollback.
 
 ### 6. Other drives and boards
 
-A plugin for the drives and devices plugged in *alongside* the stick:
+A panel for the drives and devices plugged in *alongside* the stick:
 
-- **Drives:** list mounted removable volumes (name, size, free space, file
-  system) by polling `psutil.disk_partitions()`, which is cheap and keeps the
-  render path clear. Per-drive rules in YAML, matched by label or UUID: mirror
+- **Drives:** the file view already lists mounted volumes with their free
+  space; this adds file system and removable flags, polled off the render
+  thread. Per-drive rules in YAML, matched by label or UUID: mirror
   a project to a `BACKUP` drive when it appears, offer the newest G-code for a
   printer SD card. Open and list are `SAFE`, copy and eject `CAUTION`, erase
   and mirror-with-delete `DESTRUCTIVE` with the volume name typed. Rules only
@@ -572,19 +563,30 @@ console can define work as well as display it.
 
 ### 13. The demo GIF
 
-`demo.tape` is ready (`brew install vhs && vhs demo.tape`);; a moving demo is
+`demo.tape` is ready (`brew install vhs && vhs demo.tape`); a moving demo is
 what a terminal tool needs most.
 
 ## Keys
 
 | Key | Action |
 |---|---|
-| `ctrl+p` | command palette — everything lives here |
+| `ctrl+p` or `:` | command palette: everything lives here |
+| `enter` | the palette, narrowed to the selected project or app |
+| `tab` | move between projects, the pane and systems |
+| `1` `2` `3` | the pane: detail, files, terminal (also F1–F3, or alt+1–3) |
+| `ctrl+]` | leave the terminal |
 | `r` | refresh all |
-| `t` | cycle theme (`lattice`, `gotham`, `arc-reactor`, `matrix`) |
-| `ctrl+q` | quit |
+| `t` | cycle theme (`lattice`, `gotham`, `arc-reactor`, `matrix`, `electric`) |
+| `ctrl+q` | quit, from anywhere, including the terminal |
+
+On a Mac laptop the F-keys are brightness and volume unless `fn` is held,
+which is why the digits come first. The Ghostty profile in `config/` lets
+Option act as Alt.
 
 Global hotkey `Ctrl+F+U` via Hammerspoon (`scripts/install-macos.sh`). `Ctrl`
 is a modifier but `F` and `U` are both ordinary keys, so a three-key chord needs
 a raw event tap; the tap holds `Ctrl+F` for 400ms and replays it if `U` never
 arrives, so readline's forward-char and kill-line both still work.
+
+The terminal profile in `config/ghostty-hud` uses **Fira Mono**, the open font
+eDEX-UI used for its terminal (`brew install --cask font-fira-mono-nerd-font`).

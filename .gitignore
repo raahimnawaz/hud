@@ -25,3 +25,6 @@ docs/demo.mp4
 
 # brainstorm mockups
 .superpowers/
+
+# Rust build output
+/target/

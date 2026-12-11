@@ -13,8 +13,14 @@ say() { printf '\033[36m==>\033[0m %s\n' "$1"; }
 
 # ---------------------------------------------------------------- packages --
 
-say "Installing Ghostty, Hammerspoon, and JetBrains Mono Nerd Font"
-brew install --cask ghostty hammerspoon font-jetbrains-mono-nerd-font
+say "Installing Ghostty, Hammerspoon, and the Fira Mono and JetBrains Mono Nerd Fonts"
+brew install --cask ghostty hammerspoon font-fira-mono-nerd-font font-jetbrains-mono-nerd-font
+
+# ------------------------------------------------------------------- build --
+
+say "Building hud (the hotkey starts $REPO/target/release/hud)"
+"$REPO/run" help >/dev/null
+PATH="$HOME/.cargo/bin:$PATH" cargo build --release --quiet --manifest-path "$REPO/Cargo.toml"
 
 # ----------------------------------------------------------------- ghostty --
 

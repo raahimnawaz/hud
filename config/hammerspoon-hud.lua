@@ -22,7 +22,7 @@ local M = {}
 local CHORD_WINDOW = 0.40
 local USE_SIMPLE_BINDING = false
 
-local HUD_BIN = os.getenv("HOME") .. "/hud/.venv/bin/hud"
+local HUD_BIN = os.getenv("HOME") .. "/hud/target/release/hud"
 local HUD_GHOSTTY_CONFIG = os.getenv("HOME") .. "/.config/ghostty/hud"
 local WINDOW_TITLE_MATCH = "HUD"
 

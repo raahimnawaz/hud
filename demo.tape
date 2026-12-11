@@ -13,7 +13,7 @@
 Output docs/demo.gif
 
 Set Shell "zsh"
-Set FontFamily "JetBrainsMono Nerd Font Mono"
+Set FontFamily "FiraMono Nerd Font Mono"
 Set FontSize 15
 Set Width 1500
 Set Height 900
@@ -28,8 +28,8 @@ Sleep 500ms
 Show
 
 # --- boot -------------------------------------------------------------------
-Type "hud" Enter
-Sleep 4s
+Type "./run" Enter
+Sleep 5s
 
 # --- projects: composite state per workspace --------------------------------
 Down 2
@@ -51,6 +51,17 @@ Sleep 500ms
 Type "docker"
 Sleep 1500ms
 Escape
+Sleep 500ms
+
+# --- files and the built-in shell ---------------------------------------------
+Type "2"
+Sleep 2s
+Type "3"
+Sleep 1500ms
+Type "git log --oneline -3" Enter
+Sleep 2s
+Ctrl+]
+Type "1"
 Sleep 500ms
 
 # --- themes -----------------------------------------------------------------

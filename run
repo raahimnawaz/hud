@@ -3,66 +3,43 @@
 set -e
 cd "$(dirname "$0")"
 
-if ! command -v uv >/dev/null 2>&1; then
-    echo "hud needs uv: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2
+# Rust installs to ~/.cargo/bin, which a fresh shell may not have on PATH.
+PATH="$HOME/.cargo/bin:$PATH"
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "hud needs Rust: curl https://sh.rustup.rs -sSf | sh" >&2
     exit 1
 fi
 
-# Rust lives in ~/.cargo/bin, which a fresh shell may not have on PATH.
-need_cargo() {
-    PATH="$HOME/.cargo/bin:$PATH"
-    if ! command -v cargo >/dev/null 2>&1; then
-        echo "the Rust build needs cargo: curl https://sh.rustup.rs -sSf | sh" >&2
-        exit 1
-    fi
-}
+build() { cargo build --release --quiet; }
 
 cmd="${1:-start}"
 [ $# -gt 0 ] && shift
 
 case "$cmd" in
     start)
-        exec uv run hud "$@" ;;
+        build
+        exec target/release/hud "$@" ;;
     stick)
-        dir="${1:-$HOME/hud-stick}"
-        uv run --extra stick python scripts/make_stick.py "$dir"
-        echo
-        echo "start it with: $dir/hud.command" ;;
-    rs)
-        need_cargo
-        cargo build --release --quiet --manifest-path rs/Cargo.toml
-        exec rs/target/release/hud "$@" ;;
-    rs-stick)
-        need_cargo
-        dir="${1:-$HOME/hud-stick}"
-        uv run python scripts/make_stick.py --rust "$dir"
-        echo
-        echo "start it with: $dir/hud.command" ;;
-    rs-test)
-        need_cargo
-        exec cargo test -q --manifest-path rs/Cargo.toml "$@" ;;
+        build
+        exec target/release/hud --make-stick "${1:-$HOME/hud-stick}" ;;
     test)
-        exec uv run --extra dev pytest -q "$@" ;;
+        exec cargo test --quiet "$@" ;;
     update)
         git pull --rebase --autostash
-        uv sync
+        build
         echo "hud is up to date: $(git log --oneline -1)" ;;
     install)
-        uv tool install --force --editable .
-        echo "installed: run 'hud' from any folder" ;;
+        cargo install --path . --locked --quiet
+        echo "installed ~/.cargo/bin/hud: run 'hud' from any folder"
+        echo "(if your shell can't find it, add ~/.cargo/bin to PATH)" ;;
     help|-h|--help)
-        cat <<'EOF'
-./run              start hud
+        cat <<'HELP'
+./run              build and start hud
 ./run stick [DIR]  build a portable hud into DIR (default ~/hud-stick)
 ./run test         run the tests
-./run update       pull the latest hud and refresh its packages
-./run install      put a 'hud' command on your PATH (tracks this folder)
-
-the Rust build (rs/), which will replace the Python one:
-./run rs           build and start it
-./run rs-stick DIR build a portable Rust hud into DIR
-./run rs-test      run its tests
-EOF
+./run update       pull the latest hud and rebuild it
+./run install      put a 'hud' command on your PATH
+HELP
         ;;
     *)
         echo "unknown command: $cmd (try ./run help)" >&2
