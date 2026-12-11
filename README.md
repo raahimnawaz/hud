@@ -187,15 +187,85 @@ uv run pytest        # 16 tests, no KiCad or network required
 - **Gerber export / manufacturing packaging.**
 - **In-console project creation** — projects are auto-derived or declared in
   YAML; there is no creation form.
+- **Portable mode, drive and board management, background jobs.** Planned;
+  see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
 
 ---
 
 ## Next steps
 
-Ordered by what unblocks the most, not by what is easiest.
+Ordered by what unblocks the most, not by what is easiest. Nothing below is
+built yet.
 
-### 1. SSH against a live host
+### 1. Portable mode: hud on a USB stick
+
+The goal: plug a stick into any machine (a team laptop in a garage, a
+borrowed workstation, a lab PC) and get your own console within seconds, with
+your projects, hosts, tools and safety gates, without installing anything and
+without leaving anything behind when you pull it out.
+
+**A constraint first.** On machines that really matter, an unknown USB
+drive is the threat model, not the convenience. Race teams, labs and
+factories commonly block USB storage, run endpoint protection that stops
+unsigned binaries, and route every change to a car or machine through their
+own tools and change control. Portable hud has to work *inside* that, not
+around it. It is a signed, read-mostly console that IT can approve once. It
+never touches a car or a controller directly, and it makes every change it
+does make reviewable and reversible. Where USB is blocked, the same bundle
+runs from a network share, or the stick is only used to reach your own
+workstation over SSH (step 2).
+
+What it takes:
+
+- **A self-contained bundle per OS.** One folder at the stick root:
+  `hud.command` (macOS), `hud.sh` (Linux), `hud.bat` (Windows), each
+  starting a standalone binary for that OS and CPU. The binaries are built
+  in CI with PyInstaller or Nuitka over a standalone Python, so the host
+  needs no Python, no `uv` and no network. Windows comes first in practice:
+  most team and lab machines run it, and that backend is still unexercised
+  (step 6).
+- **Everything lives on the stick.** `HUD_CONFIG_DIR` already exists; portable
+  mode sets it to `<stick>/hud-data/` and also redirects every other write:
+  Textual's cache, Python bytecode (`PYTHONDONTWRITEBYTECODE`), logs, and the
+  SSH `ControlPath`, which today goes to `~/.ssh/` on the host. Done when a
+  session on a clean VM leaves no new files outside the stick, checked by
+  diffing the filesystem before and after.
+- **Signed and verified.** Code-sign the binaries (Apple Developer ID plus
+  notarization, Authenticode on Windows) so endpoint protection and
+  Gatekeeper accept them, and ship a signed manifest of file hashes that hud
+  checks at launch. A stick that has been tampered with refuses to start
+  rather than running modified code.
+- **No secrets at rest on the stick.** A lost stick must be a non-event.
+  SSH uses a hardware key (YubiKey, `ed25519-sk`), so the private key never
+  exists as a file. Anything else sensitive sits in an encrypted volume (APFS
+  encrypted on macOS, BitLocker To Go on Windows) that the host OS unlocks,
+  and hud never asks for or sees the password, the same rule it already
+  follows for shutdown and SSH.
+- **Observe mode on an unknown host.** The first launch on a machine hud has
+  not seen starts read-only: telemetry, processes, files, projects. Actions
+  unlock with one typed confirmation that names the host. The Danger gates
+  then apply as usual, with the host's name in every prompt.
+- **Change with rollback.** This is the feature that makes it worth carrying
+  into a high-stakes room. Every file hud changes, whether a setup sheet, a
+  parameter file or a strategy config, is snapshotted to the stick first and
+  shown as a diff before it is applied. One key reverts it. Every action
+  goes into an audit log on the stick, with time, host, user, the exact
+  command and the outcome, so "what did we change before the session?" has
+  an answer.
+- **The catalogue adapts to the host.** Absent tools are already hidden, so
+  on a team machine hud shows what that machine has (their telemetry
+  viewer, their editor, their Python). A `trackside` profile can pin a short
+  list of the ones that matter.
+- **Fast and safe to pull out.** Cold start from a USB 3 stick under 2 s,
+  measured. Eject is refused while a copy or flash is still running, and logs
+  are flushed before hud reports it safe.
+
+Done when: on a clean Windows VM and a clean macOS VM with no Python, the
+stick launches hud in under 2 s, runs a project action and a reverted file
+change with both in the audit log, and leaves nothing on the host.
+
+### 2. SSH against a live host
 
 Everything remote is gated behind this, and it is the single biggest gap
 between what the architecture supports and what has actually been run.
@@ -203,55 +273,90 @@ between what the architecture supports and what has actually been run.
 target. On the reference setup that means `sshd` inside WSL 2 plus Tailscale —
 Tailscale specifically, because WSL 2 sits behind NAT and the alternative is a
 `netsh interface portproxy` rule and a forwarded router port, which is worse
-security for more work.
+security for more work. For portable mode this is the fallback when a
+machine allows nothing to run locally: the stick only carries the way home.
 
 Done when: `ssh workstation true` returns in <20ms warm under `ControlMaster`,
 a remote host appears in the console, and shutting it down marks it `OFFLINE`
 cleanly instead of raising.
 
-### 2. Remote GPU telemetry
+### 3. Commit the safety tests
 
-Directly unblocked by (1), and what makes the "unified compute telemetry" claim
+The schematic parser has real tests because it is pure and machine-independent.
+The async layer, the confirmation gates and the catalogue rely on end-to-end
+scripts run by hand, and the "17/17 checks" above are not in the repo. The
+confirmation gates come first: "a cancelled shutdown executes nothing" is the
+one property where a regression is unacceptable, and portable mode adds two
+more of the same kind (observe mode runs nothing, a revert restores the file
+byte for byte).
+
+### 4. Other drives and boards
+
+A plugin for the drives and devices plugged in *alongside* the stick:
+
+- **Drives:** list mounted removable volumes (name, size, free space, file
+  system) by polling `psutil.disk_partitions()`, which is cheap and keeps the
+  render path clear. Per-drive rules in YAML, matched by label or UUID: mirror
+  a project to a `BACKUP` drive when it appears, offer the newest G-code for a
+  printer SD card. Open and list are `SAFE`, copy and eject `CAUTION`, erase
+  and mirror-with-delete `DESTRUCTIVE` with the volume name typed. Rules only
+  copy *to* a drive from folders you named; hud never opens or runs anything
+  from a drive on its own.
+- **Flashing:** boards that mount as a drive in bootloader mode (RP2040
+  `RPI-RP2`, ESP32-S3, micro:bit) are recognised, with "flash the latest
+  build" as one action.
+- **Serial:** list `/dev/tty.usbmodem*` and COM ports with the board named
+  (Arduino, ESP32, STM32 by USB vendor ID), open a serial monitor, and flash
+  through PlatformIO when it is installed.
+
+### 5. Background jobs and notifications
+
+Copies, flashes, builds and exports run as tracked jobs with progress in a
+panel, cancellable from the palette, with a system notification when they
+finish or fail. Steps 1 and 4 both need it: eject waits on it, and a flash
+should not tie up the console.
+
+### 6. Verify Linux and Windows
+
+The platform backends are written and unexercised. Each needs one session on a
+real host confirming power verbs, process enumeration, and app detection. Until
+then they should be treated as untested code that happens to compile. Portable
+mode makes Windows the priority.
+
+### 7. Remote GPU telemetry
+
+Directly unblocked by (2), and what makes the "unified compute telemetry" claim
 honest rather than aspirational. `nvidia-smi --query-gpu=utilization.gpu,
 memory.used,memory.total --format=csv,noheader` over a multiplexed connection,
 sampled on its own interval, plotted as a braille sparkline. The point is
 watching VRAM when a sim workload launches — which is exactly the case that
 cannot be measured locally on Apple Silicon.
 
-### 3. Gerber export and manufacturing preflight
+### 8. Gerber export and manufacturing preflight
 
 The BOM half of the hardware pipeline is done; this is the other half. Export
 via `kicad-cli pcb export gerbers` when KiCad is present, zip the output, and
 run a preflight against the board summary already parsed from `.kicad_pcb` —
 copper layer count, unfootprinted parts, missing drill file. Unlike BOM
 extraction this genuinely needs KiCad installed, because Gerber generation is
-not something to reimplement.
+not something to reimplement. The zip can then go out through step 4.
 
-### 4. Docker via the socket
+### 9. Docker via the socket
 
 Replace CLI polling with the Unix socket, so container state streams rather
 than being sampled every five seconds. Also removes a process spawn per probe.
-Worth doing after (1) so the same code path serves a remote Docker host.
+Worth doing after (2) so the same code path serves a remote Docker host.
 
-### 5. Verify Linux and Windows
-
-The platform backends are written and unexercised. Each needs one session on a
-real host confirming power verbs, process enumeration, and app detection. Until
-then they should be treated as untested code that happens to compile.
-
-### 6. In-console project creation
+### 10. In-console project creation
 
 Projects are auto-derived or hand-written in YAML today. A creation form —
 name, root, pick repos, pick apps, pick containers — closes the loop so the
 console can define work as well as display it.
 
-### 7. Test coverage beyond the parser
+### 11. The demo GIF
 
-The schematic parser has real tests because it is pure and machine-independent.
-The async layer, the confirmation gates, and the catalogue currently rely on
-end-to-end scripts run by hand. The confirmation gates in particular deserve
-committed tests — "a cancelled shutdown executes nothing" is the one property
-where a regression is unacceptable.
+`demo.tape` is ready (`brew install vhs && vhs demo.tape`);; a moving demo is
+what a terminal tool needs most.
 
 ## Keys
 
