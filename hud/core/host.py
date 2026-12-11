@@ -14,6 +14,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from hud.core import portable
 from hud.core.action import Completed
 
 
@@ -99,7 +100,7 @@ class SSHHost:
             "-o", "StrictHostKeyChecking=accept-new",  # never 'no'
             "-o", "ConnectTimeout=5",
             "-o", "ControlMaster=auto",
-            "-o", "ControlPath=~/.ssh/cm-%r@%h:%p",
+            "-o", f"ControlPath={portable.control_path()}",
             "-o", "ControlPersist=10m",
             "-o", "ServerAliveInterval=15",
         ]

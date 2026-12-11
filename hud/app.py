@@ -9,7 +9,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.widgets import Footer
 
+from hud.core import portable
 from hud.core.action import Action, Command, Danger
+from hud.core.audit import AuditLog
 from hud.core.config import Config
 from hud.core.confirm import ConfirmScreen
 from hud.core.palette import HudCommands
@@ -43,6 +45,15 @@ class HudApp(App):
         super().__init__()
         self.config_data = config or Config.load()
         self.targets = TargetRegistry.with_local()
+        self.audit = AuditLog()
+        self.stick = portable.active()
+        self.machine = portable.machine_name()
+        self._machine_id = portable.machine_id()
+        self._known = portable.KnownMachines()
+        self.observe = self.stick is not None and not self._known.is_known(self._machine_id)
+        """On a stick, a machine hud has not been unlocked on starts read-only:
+        panels and telemetry work, but no action runs until the machine's name
+        is typed. Installed (non-portable) hud trusts the machine it is on."""
         self.plugins: list[Plugin] = []
         self._sphere: CoreSphere | None = None
         self._readout: CoreReadout | None = None
@@ -90,13 +101,28 @@ class HudApp(App):
             ),
             BootLine("MAPPING PROJECT ROOTS", detail=f"{n_roots} root(s)"),
             BootLine("MOUNTING PANELS", detail=f"{panels} active"),
+            *self._portable_boot_lines(),
             BootLine("CORE ONLINE", resolve="██"),
+        ]
+
+    def _portable_boot_lines(self) -> list[BootLine]:
+        if self.stick is None:
+            return []
+        return [
+            BootLine("RUNNING FROM STICK", detail=str(self.stick.root)),
+            BootLine(
+                "IDENTIFYING HOST",
+                resolve="OBSERVE" if self.observe else "KNOWN",
+                detail=self.machine,
+                ok=not self.observe,
+            ),
         ]
 
     def on_mount(self) -> None:
         for theme in THEMES:
             self.register_theme(theme)
         self.theme = self.config_data.theme
+        self._show_mode()
 
         if not self.config_data.skip_boot:
             self.push_screen(
@@ -124,15 +150,24 @@ class HudApp(App):
             )
             self.refresh_plugin(plugin)
 
-        if self._readout is not None:
-            target = self.targets.local
-            self._readout.set_facts(
-                [
-                    ("TARGET", "local"),
-                    ("SYSTEM", target.platform.id),
-                    ("PLUGINS", str(len(self.plugins))),
-                ]
-            )
+        self._update_facts()
+
+    def _update_facts(self) -> None:
+        if self._readout is None:
+            return
+        target = self.targets.local
+        facts = [
+            ("TARGET", "local"),
+            ("SYSTEM", target.platform.id),
+            ("PLUGINS", str(len(self.plugins))),
+        ]
+        if self.stick is not None:
+            facts += [
+                ("MODE", "OBSERVE" if self.observe else "UNLOCKED"),
+                ("MACHINE", self.machine),
+                ("STICK", str(self.stick.root)),
+            ]
+        self._readout.set_facts(facts)
 
     # ----- plugin driving --------------------------------------------------
 
@@ -204,8 +239,33 @@ class HudApp(App):
             return
         self.run_worker(self._dispatch(command.action), exclusive=False)
 
+    def _show_mode(self) -> None:
+        if self.stick is None:
+            self.sub_title = ""
+        elif self.observe:
+            self.sub_title = f"PORTABLE · OBSERVE · {self.machine}"
+        else:
+            self.sub_title = f"PORTABLE · {self.machine}"
+        self._update_facts()
+
     async def _dispatch(self, action: Action) -> None:
         target = action.target or self.targets.local
+
+        if self.observe:
+            unlocked = await self.push_screen_wait(
+                ConfirmScreen(action, "type", phrase=self.machine, unlock=True)
+            )
+            if not unlocked:
+                self.audit.record(action, target.label, "blocked: observe mode")
+                self.notify("Observe mode: nothing was run", severity="information")
+                return
+            self.observe = False
+            self._known.remember(self._machine_id, self.machine)
+            self._show_mode()
+            self.audit.record(
+                Action(title=f"unlock {self.machine}", argv=[]), target.label, "unlocked"
+            )
+
         gate, phrase = gate_for(action.danger, target)
 
         if gate != "none":
@@ -216,6 +276,7 @@ class HudApp(App):
             )
             self.set_sphere_state(SphereState.IDLE)
             if not confirmed:
+                self.audit.record(action, target.label, "cancelled")
                 self.notify("Cancelled", severity="information")
                 return
 
@@ -223,10 +284,16 @@ class HudApp(App):
         try:
             result = await run_action(action, target)
         except PowerDenied as exc:
+            self.audit.record(action, target.label, "denied", detail=str(exc))
             self.set_sphere_state(SphereState.ERROR)
             self.notify(str(exc), severity="error", timeout=10)
             return
 
+        self.audit.record(
+            action, target.label, "done" if result.ok else "failed",
+            returncode=result.returncode,
+            detail="" if result.ok else (result.stderr or result.stdout).strip(),
+        )
         if result.ok:
             self.notify(f"{action.title} — done")
         else:

@@ -32,6 +32,7 @@ hud = "hud.__main__:main"
 
 [project.optional-dependencies]
 dev = ["textual-dev>=1.7", "pytest>=8.0", "pytest-asyncio>=0.24"]
+stick = ["pyinstaller>=6.0"]
 
 [project.urls]
 Homepage = "https://github.com/raahimnawaz/hud"

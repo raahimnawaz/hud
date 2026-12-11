@@ -72,15 +72,40 @@ class ConfirmScreen(ModalScreen[bool]):
     }
     """
 
-    def __init__(self, action: Action, gate: str, *, phrase: str = "") -> None:
+    def __init__(self, action: Action, gate: str, *, phrase: str = "",
+                 unlock: bool = False) -> None:
         super().__init__()
         self.action = action
         self.gate = gate
         self.phrase = phrase
+        self.unlock = unlock
+        """Observe-mode unlock rather than an action confirm: same typed gate,
+        different words, because what is being agreed to is different."""
 
     def compose(self) -> ComposeResult:
         caution = self.action.danger is Danger.CAUTION
         self.set_class(caution, "-caution")
+
+        if self.unlock:
+            self.set_class(True, "-caution")
+            with Vertical():
+                yield Label("OBSERVE MODE · UNKNOWN MACHINE", classes="title")
+                yield Static(
+                    "hud has not been unlocked on this computer, so it has run "
+                    "nothing here. Unlocking lets actions run, each behind its "
+                    "usual confirmation, and every one is logged to the stick.",
+                    classes="hint",
+                )
+                yield Static(f"Requested: {self.action.title}", classes="target")
+                yield Static(
+                    f"Type this machine's name, [b]{self.phrase}[/b], to unlock it.",
+                    classes="hint",
+                )
+                yield Input(placeholder=self.phrase, id="phrase")
+                with Horizontal():
+                    yield Button("Unlock", variant="warning", id="ok", disabled=True)
+                    yield Button("Stay in observe mode", variant="primary", id="cancel")
+            return
 
         with Vertical():
             verb = "CONFIRM" if caution else "⚠  DESTRUCTIVE ACTION"
@@ -101,11 +126,11 @@ class ConfirmScreen(ModalScreen[bool]):
                     yield Button("Cancel", variant="primary", id="cancel")
 
     def on_mount(self) -> None:
-        if self.gate != "keypress":
+        if self.unlock or self.gate != "keypress":
             self.query_one("#phrase", Input).focus()
 
     def on_key(self, event) -> None:
-        if self.gate == "keypress" and event.key == "y":
+        if not self.unlock and self.gate == "keypress" and event.key == "y":
             event.stop()
             self.dismiss(True)
 

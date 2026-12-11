@@ -171,8 +171,32 @@ shutdown confirm executes nothing at all, and 9/9 schematic-parser checks
 against a hierarchical fixture.
 
 ```bash
-uv run pytest        # 16 tests, no KiCad or network required
+uv run pytest        # 24 tests, no KiCad or network required
 ```
+
+**Portable mode (built, macOS only so far).** Build a stick, or any folder,
+with `uv run --extra stick python scripts/make_stick.py /Volumes/HUD`, then start hud with
+that folder's `hud.command`. From source, use `uv run hud --portable /Volumes/HUD`.
+What is verified:
+
+- **Nothing is written to the host.** Config, caches, state, the audit log and
+  SSH sockets all go under `hud-data/` on the stick. Two end-to-end tests run
+  hud headless with `HOME` set to an empty folder, run an action, and check
+  that the folder is still empty afterwards. The built binary was also launched
+  by hand the same way and left the folder empty.
+- **Observe mode.** On a machine this stick has not been unlocked on, hud shows
+  everything but runs nothing until you type the machine's name. Refusing
+  runs nothing and is logged. Unlocking is remembered (as a hashed machine ID)
+  for later sessions.
+- **The audit log.** `hud-data/audit.log` gets one JSON line per action: time,
+  machine, user, target, the exact argv, danger level and outcome (done,
+  failed, cancelled, denied, blocked). Each line is fsynced before the result
+  is shown.
+- **The tamper check.** `manifest.json` holds a SHA-256 for every bundled
+  file. A stick with one changed byte refuses to start. This catches
+  corruption and casual edits, not an attacker who can also rewrite the
+  manifest. That needs a signature (still to do).
+- **The size.** The macOS arm64 bundle is 25 MB.
 
 **Not implemented — do not read the sections above as claiming these:**
 
@@ -187,9 +211,11 @@ uv run pytest        # 16 tests, no KiCad or network required
 - **Gerber export / manufacturing packaging.**
 - **In-console project creation** — projects are auto-derived or declared in
   YAML; there is no creation form.
-- **Portable mode, the sidecar VM, Nix environments, tmux sessions, drive
-  and board management, background jobs.** Planned;
-  see Next steps.
+- **The rest of portable mode:** Windows and Linux builds, code signing and
+  a signed manifest, change with rollback, a measured cold start, and a run
+  on a clean VM. See step 1.
+- **The sidecar VM, Nix environments, tmux sessions, drive and board
+  management, background jobs.** Planned; see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
 
 ---
@@ -267,8 +293,8 @@ carries the SSH route home.
 
 ## Next steps
 
-Ordered by what unblocks the most, not by what is easiest. Nothing below is
-built yet.
+Ordered by what unblocks the most, not by what is easiest. Step 1 is partly
+built (marked below); the rest is not built yet.
 
 ### 1. Portable mode: hud on a USB stick
 
@@ -287,6 +313,12 @@ never touches a car or a controller directly, and it makes every change it
 does make reviewable and reversible. Where USB is blocked, the same bundle
 runs from a network share, or the stick is only used to reach your own
 workstation over SSH (step 2).
+
+**Built so far** (see Status): the stick layout and launchers, redirecting
+every write to the stick, observe mode, the audit log, and the hash manifest,
+all on macOS. **Still to do:** Windows and Linux bundles, code signing and a
+*signed* manifest, no secrets at rest, change with rollback, the trackside
+profile, and a measured cold start.
 
 What it takes:
 
@@ -416,8 +448,9 @@ The async layer, the confirmation gates and the catalogue rely on end-to-end
 scripts run by hand, and the "17/17 checks" above are not in the repo. The
 confirmation gates come first: "a cancelled shutdown executes nothing" is the
 one property where a regression is unacceptable, and portable mode adds two
-more of the same kind (observe mode runs nothing, a revert restores the file
-byte for byte).
+more of the same kind. "Observe mode runs nothing" is now tested
+(`tests/test_portable.py`). "A revert restores the file byte for byte" is not
+tested yet.
 
 ### 6. Other drives and boards
 
