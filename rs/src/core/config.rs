@@ -1,0 +1,147 @@
+//! Settings: `config.toml`, `apps.yaml` and `projects.yaml` in the config
+//! folder (`HUD_CONFIG_DIR`, else ~/.config/hud). Same files and keys as the
+//! Python hud.
+
+use std::path::PathBuf;
+
+use serde_yaml::Value as Yaml;
+
+use crate::core::catalog::CATALOGS;
+use crate::core::portable;
+
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    pub alias: String,
+    pub allow_power: bool,
+    pub label: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub project_roots: Vec<PathBuf>,
+    pub theme: String,
+    pub sphere_fps: u32,
+    /// Electric blue in every theme; "theme" follows the theme's accent.
+    pub sphere_color: String,
+    pub skip_boot: bool,
+    /// Absent apps are hidden by default so the ~100-entry catalogue does
+    /// not bury the tools you have.
+    pub show_absent: bool,
+    pub catalogs: Vec<String>,
+    pub hosts: Vec<HostConfig>,
+    pub apps: Vec<Yaml>,
+    pub projects: Vec<Yaml>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            project_roots: vec![portable::home()],
+            theme: "lattice".into(),
+            sphere_fps: 20,
+            sphere_color: "#1f8fff".into(),
+            skip_boot: false,
+            show_absent: false,
+            catalogs: vec!["*".into()],
+            hosts: vec![],
+            apps: vec![],
+            projects: vec![],
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    if let Some(stick) = portable::active() {
+        return stick.config();
+    }
+    match std::env::var_os("HUD_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => portable::home().join(".config").join("hud"),
+    }
+}
+
+fn expand(p: &str) -> PathBuf {
+    match p.strip_prefix("~") {
+        Some(rest) => portable::home().join(rest.trim_start_matches('/')),
+        None => PathBuf::from(p),
+    }
+}
+
+fn yaml_list(text: &str) -> Vec<Yaml> {
+    match serde_yaml::from_str::<Yaml>(text) {
+        Ok(Yaml::Sequence(items)) => items,
+        _ => vec![],
+    }
+}
+
+impl Config {
+    pub fn load() -> Config {
+        let mut cfg = Config::default();
+        let dir = config_dir();
+
+        if let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) {
+            if let Ok(doc) = text.parse::<toml::Table>() {
+                if let Some(g) = doc.get("general").and_then(|v| v.as_table()) {
+                    if let Some(v) = g.get("theme").and_then(|v| v.as_str()) {
+                        cfg.theme = v.into();
+                    }
+                    if let Some(v) = g.get("sphere_fps").and_then(|v| v.as_integer()) {
+                        cfg.sphere_fps = v.clamp(1, 60) as u32;
+                    }
+                    if let Some(v) = g.get("sphere_color").and_then(|v| v.as_str()) {
+                        cfg.sphere_color = v.into();
+                    }
+                    if let Some(v) = g.get("skip_boot").and_then(|v| v.as_bool()) {
+                        cfg.skip_boot = v;
+                    }
+                    if let Some(v) = g.get("show_absent").and_then(|v| v.as_bool()) {
+                        cfg.show_absent = v;
+                    }
+                    if let Some(v) = g.get("catalogs").and_then(|v| v.as_array()) {
+                        cfg.catalogs = v.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                    }
+                }
+                if let Some(roots) = doc.get("projects").and_then(|p| p.get("roots")).and_then(|v| v.as_array()) {
+                    cfg.project_roots = roots.iter().filter_map(|r| r.as_str()).map(expand).collect();
+                }
+                if let Some(hosts) = doc.get("hosts").and_then(|v| v.as_table()) {
+                    for (alias, h) in hosts {
+                        cfg.hosts.push(HostConfig {
+                            alias: alias.clone(),
+                            allow_power: h.get("allow_power").and_then(|v| v.as_bool()).unwrap_or(false),
+                            label: h.get("label").and_then(|v| v.as_str()).unwrap_or("").into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        for (name, text) in CATALOGS {
+            if cfg.catalogs.iter().any(|c| c == "*" || c == name) {
+                cfg.apps.extend(yaml_list(text));
+            }
+        }
+        // A user entry with the same id as a catalogue entry wins.
+        let user_apps = yaml_list(&std::fs::read_to_string(dir.join("apps.yaml")).unwrap_or_default());
+        let user_ids: Vec<String> = user_apps.iter().filter_map(|a| a.get("id")?.as_str().map(String::from)).collect();
+        cfg.apps.retain(|a| a.get("id").and_then(|v| v.as_str()).map_or(true, |id| !user_ids.iter().any(|u| u == id)));
+        cfg.apps.extend(user_apps);
+        cfg.projects = yaml_list(&std::fs::read_to_string(dir.join("projects.yaml")).unwrap_or_default());
+        cfg
+    }
+}
+
+pub fn expand_path(p: &str) -> PathBuf {
+    expand(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_catalogue_parses() {
+        let n: usize = CATALOGS.iter().map(|(_, t)| yaml_list(t).len()).sum();
+        assert!(n > 80, "catalogue has {n} entries");
+    }
+}
