@@ -115,6 +115,11 @@ DRIVER = textwrap.dedent(
     async def main():
         cfg = Config.load()
         cfg.skip_boot = True
+        if mode == "unlock":
+            # Once unlocked, app probes run again, and the tools they call
+            # (VS Code, for one) write their own files to HOME. That is
+            # allowed after unlock; this run checks hud's own writes only.
+            cfg.apps = []
         app = HudApp(cfg)
         async with app.run_test(size=(140, 45)) as pilot:
             await pilot.pause(0.5)
@@ -167,6 +172,8 @@ def stick_and_home(tmp_path):
 
 
 def test_unknown_machine_runs_nothing_and_writes_nothing(stick_and_home, tmp_path):
+    # Full app catalogue: observe mode must also keep app probes (which make
+    # tools like VS Code write logs to HOME) from running.
     stick, home = stick_and_home
     marker = tmp_path / "marker"
     out = _drive(stick, home, marker, "refuse")

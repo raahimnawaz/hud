@@ -54,6 +54,7 @@ class HudApp(App):
         """On a stick, a machine hud has not been unlocked on starts read-only:
         panels and telemetry work, but no action runs until the machine's name
         is typed. Installed (non-portable) hud trusts the machine it is on."""
+        portable.set_observing(self.observe)
         self.plugins: list[Plugin] = []
         self._sphere: CoreSphere | None = None
         self._readout: CoreReadout | None = None
@@ -260,6 +261,7 @@ class HudApp(App):
                 self.notify("Observe mode: nothing was run", severity="information")
                 return
             self.observe = False
+            portable.set_observing(False)
             self._known.remember(self._machine_id, self.machine)
             self._show_mode()
             self.audit.record(

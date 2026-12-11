@@ -43,6 +43,19 @@ class Stick:
 
 
 _active: Stick | None = None
+_observing = False
+
+
+def set_observing(value: bool) -> None:
+    """Set by the app. While true, hud starts no other program's tools on the
+    host: they write their own logs and caches there (`code --version`
+    creates files under ~/Library), which a look-only session must not do."""
+    global _observing
+    _observing = value
+
+
+def observing() -> bool:
+    return _observing
 
 
 def find_root(argv: list[str] | None = None) -> Path | None:

@@ -30,6 +30,7 @@ from hud.core.plugin import BasePlugin
 from hud.core.target import Target
 from hud.plugins.hardware.kicad import build_bom, pick_root_schematic, read_board
 from hud.plugins.projects.detect import Capabilities, detect
+from hud.plugins.projects.group import group_checkouts
 
 MAX_CONCURRENT_GIT = 8
 GHOSTTY_BIN = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
@@ -95,6 +96,27 @@ def _parse_status_v2(stdout: str) -> tuple[str, int, int, int]:
 
 
 @dataclass
+class Branch:
+    name: str
+    age_seconds: float | None = None
+    track: str = ""
+    """git's upstream summary, e.g. "[ahead 2]" or "[gone]"."""
+
+
+def _parse_branches(stdout: str, now: float) -> list[Branch]:
+    out = []
+    for line in stdout.splitlines():
+        parts = line.split("\t")
+        if not parts or not parts[0]:
+            continue
+        age = None
+        if len(parts) > 1 and parts[1].isdigit():
+            age = max(0.0, now - int(parts[1]))
+        out.append(Branch(parts[0], age, parts[2] if len(parts) > 2 else ""))
+    return out
+
+
+@dataclass
 class Project:
     id: str
     name: str
@@ -106,6 +128,12 @@ class Project:
     """True when auto-discovered rather than declared in projects.yaml."""
 
     repos: list[RepoState] = field(default_factory=list)
+
+    checkouts: list[Path] = field(default_factory=list)
+    """Other folders holding this same repo: worktrees and second clones.
+    Shown in the detail view, not as their own rows."""
+    checkout_states: list[RepoState] = field(default_factory=list)
+    branches: list[Branch] = field(default_factory=list)
 
     @property
     def dirty(self) -> int:
@@ -217,7 +245,7 @@ class ProjectsPlugin(BasePlugin):
     def _discover(self) -> list[Project]:
         """Auto-derive one project per git repo, then apply YAML overrides."""
         found: list[Project] = []
-        seen_roots: set[Path] = set()
+        repos: list[Path] = []
 
         for root in self.config.project_roots:
             if not root.is_dir():
@@ -226,19 +254,21 @@ class ProjectsPlugin(BasePlugin):
                 entries = sorted(p for p in root.iterdir() if p.is_dir())
             except (PermissionError, OSError):
                 continue
-            for entry in entries:
-                if not (entry / ".git").exists():
-                    continue
-                seen_roots.add(entry)
-                found.append(
-                    Project(
-                        id=entry.name,
-                        name=entry.name,
-                        root=entry,
-                        repo_paths=[entry],
-                        caps=detect(entry),
-                    )
+            repos.extend(e for e in entries if (e / ".git").exists())
+
+        # Worktrees and second clones fold into their main repo's row.
+        for group in group_checkouts(repos):
+            entry = group.main
+            found.append(
+                Project(
+                    id=entry.name,
+                    name=entry.name,
+                    root=entry,
+                    repo_paths=[entry],
+                    caps=detect(entry),
+                    checkouts=group.others,
                 )
+            )
 
         by_id = {p.id: p for p in found}
 
@@ -279,27 +309,48 @@ class ProjectsPlugin(BasePlugin):
             async with sem:
                 return await self._inspect(path, target)
 
+        async def branches(path: Path) -> list[Branch]:
+            async with sem:
+                return await self._branches(path, target)
+
         try:
-            all_paths = [p for proj in self.projects for p in proj.repo_paths]
+            all_paths = [
+                p for proj in self.projects for p in (*proj.repo_paths, *proj.checkouts)
+            ]
             states = await asyncio.gather(*(inspect(p) for p in all_paths))
+            branch_lists = await asyncio.gather(
+                *(branches(proj.root) for proj in self.projects)
+            )
         except Exception as exc:  # a provider must never take the app down
             self.error = f"scan failed: {exc}"
             self._render()
             return
 
         by_path = {s.path: s for s in states}
-        for project in self.projects:
+        for project, found_branches in zip(self.projects, branch_lists):
             project.repos = [by_path[p] for p in project.repo_paths if p in by_path]
+            project.checkout_states = [by_path[p] for p in project.checkouts if p in by_path]
+            project.branches = found_branches
 
         dirty = sum(1 for p in self.projects if p.dirty)
         self.status = f"{len(self.projects)} projects · {dirty} dirty"
         self._render()
 
+    async def _branches(self, path: Path, target: Target) -> list[Branch]:
+        """Local branches, newest first. One git call per project."""
+        result = await target.host.run(
+            ["git", "--no-optional-locks", "-C", str(path), "for-each-ref", "--sort=-committerdate",
+             "--format=%(refname:short)%09%(committerdate:unix)%09%(upstream:track)",
+             "refs/heads"],
+            timeout=8.0,
+        )
+        return _parse_branches(result.stdout, time.time()) if result.ok else []
+
     async def _inspect(self, path: Path, target: Target) -> RepoState:
         state = RepoState(path=path)
 
         status = await target.host.run(
-            ["git", "-C", str(path), "status", "--porcelain=v2", "--branch"],
+            ["git", "--no-optional-locks", "-C", str(path), "status", "--porcelain=v2", "--branch"],
             timeout=8.0,
         )
         if not status.ok:
@@ -315,7 +366,7 @@ class ProjectsPlugin(BasePlugin):
         )
 
         log = await target.host.run(
-            ["git", "-C", str(path), "log", "-1", "--format=%ct"], timeout=8.0
+            ["git", "--no-optional-locks", "-C", str(path), "log", "-1", "--format=%ct"], timeout=8.0
         )
         if log.ok and log.stdout.strip().isdigit():
             state.age_seconds = max(0.0, time.time() - int(log.stdout.strip()))
@@ -344,9 +395,12 @@ class ProjectsPlugin(BasePlugin):
                 state = Text("clean", style="green")
 
             stack = ", ".join(project.caps.tags[:3]) or "·"
+            branch = Text(project.branch_summary)
+            if project.checkouts:
+                branch.append(f" +{len(project.checkouts)}", style="dim")
             table.add_row(
                 Text(project.name, style="bold" if not project.derived else ""),
-                Text(project.branch_summary),
+                branch,
                 state,
                 Text(stack, style="dim"),
                 key=project.id,
@@ -383,6 +437,38 @@ class ProjectsPlugin(BasePlugin):
                     text.append(f"↓{repo.behind} ", style="red")
                 text.append(_format_age(repo.age_seconds), style="dim")
             text.append("\n")
+
+        if project.checkout_states:
+            text.append(f"\nOTHER CHECKOUTS  {len(project.checkout_states)}\n", style="bold")
+            for repo in project.checkout_states:
+                text.append(f"  {repo.name:<30} ")
+                if repo.error:
+                    text.append(f"{repo.error}\n", style="red")
+                    continue
+                text.append(f"{repo.branch}  ", style="dim")
+                if repo.dirty:
+                    text.append(f"✎{repo.dirty} ", style="yellow")
+                if repo.ahead:
+                    text.append(f"↑{repo.ahead} ", style="green")
+                if repo.behind:
+                    text.append(f"↓{repo.behind} ", style="red")
+                text.append(f"{_format_age(repo.age_seconds)}\n", style="dim")
+
+        if project.branches:
+            checked_out = {r.branch for r in (*project.repos, *project.checkout_states)}
+            shown = project.branches[:12]
+            text.append(f"\nBRANCHES  {len(project.branches)}\n", style="bold")
+            for b in shown:
+                mark = "●" if b.name in checked_out else " "
+                text.append(f"  {mark} ", style="green")
+                text.append(f"{b.name[:30]:<30} ")
+                text.append(f"{_format_age(b.age_seconds):>4}", style="dim")
+                if b.track:
+                    style = "red" if "gone" in b.track else "dim"
+                    text.append(f"  {b.track}", style=style)
+                text.append("\n")
+            if len(project.branches) > len(shown):
+                text.append(f"    +{len(project.branches) - len(shown)} older\n", style="dim")
 
         caps = project.caps
         if caps.tags:

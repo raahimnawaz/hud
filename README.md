@@ -83,6 +83,13 @@ a project automatically, with capabilities read off disk — `install/setup.bash
 means ROS 2, `docker-compose.yml` means containers, `worlds/*.wbt` means Webots.
 `projects.yaml` exists to override or combine, never to get started.
 
+Extra checkouts of the same repo don't get rows of their own: `git worktree`
+folders (found through their shared `.git`) and second clones (same `origin`)
+fold into the main repo's row, shown as `qss-mpcc +6`. Selecting a project
+lists those checkouts with their branch and state, and the repo's local
+branches newest first, with ● marking any branch that is checked out
+somewhere. On the reference machine, 29 repo folders become 20 projects.
+
 `Engage` composes the launch, including the thing that trips people up: a ROS 2
 overlay can only be sourced *by the shell that will use it*, so it goes on the
 launched shell's command line, not into a background step.
@@ -171,7 +178,7 @@ shutdown confirm executes nothing at all, and 9/9 schematic-parser checks
 against a hierarchical fixture.
 
 ```bash
-uv run pytest        # 24 tests, no KiCad or network required
+uv run pytest        # 27 tests, no KiCad or network required
 ```
 
 **Portable mode (built, macOS only so far).** Build a stick, or any folder,
@@ -185,7 +192,13 @@ What is verified:
   that the folder is still empty afterwards. The built binary was also launched
   by hand the same way and left the folder empty.
 - **Observe mode.** On a machine this stick has not been unlocked on, hud shows
-  everything but runs nothing until you type the machine's name. Refusing
+  everything but runs nothing until you type the machine's name. That covers
+  other programs' tools too: the Systems panel's app probes (`code
+  --version` and the like) pause, because those tools write their own logs to
+  the host. VS Code's `--version` alone leaves 14 files under `~/Library` and
+  `~/.vscode`, which the end-to-end test caught. `git` keeps running so the
+  Projects panel still works, with `--no-optional-locks` so it never rewrites
+  a repo's index. Refusing
   runs nothing and is logged. Unlocking is remembered (as a hashed machine ID)
   for later sessions.
 - **The audit log.** `hud-data/audit.log` gets one JSON line per action: time,

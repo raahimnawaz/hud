@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from hud.core import portable
 from hud.core.target import Target
 
 
@@ -131,6 +132,11 @@ def _normalize_error(raw: str) -> str:
 async def run_inspector(spec: InspectSpec, target: Target) -> InspectResult:
     """Execute one probe. Never raises — a failed probe is a note, not a fault."""
     result = InspectResult(label=spec.label)
+
+    if portable.observing():
+        result.ok = False
+        result.note = "paused in observe mode"
+        return result
 
     completed = await target.host.run(spec.argv, timeout=spec.timeout)
 
