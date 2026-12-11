@@ -1,0 +1,43 @@
+#!/bin/sh
+# One entry point for hud. Run ./run help for the list.
+set -e
+cd "$(dirname "$0")"
+
+if ! command -v uv >/dev/null 2>&1; then
+    echo "hud needs uv: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2
+    exit 1
+fi
+
+cmd="${1:-start}"
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+    start)
+        exec uv run hud "$@" ;;
+    stick)
+        dir="${1:-$HOME/hud-stick}"
+        uv run --extra stick python scripts/make_stick.py "$dir"
+        echo
+        echo "start it with: $dir/hud.command" ;;
+    test)
+        exec uv run --extra dev pytest -q "$@" ;;
+    update)
+        git pull --rebase --autostash
+        uv sync
+        echo "hud is up to date: $(git log --oneline -1)" ;;
+    install)
+        uv tool install --force --editable .
+        echo "installed: run 'hud' from any folder" ;;
+    help|-h|--help)
+        cat <<'EOF'
+./run              start hud
+./run stick [DIR]  build a portable hud into DIR (default ~/hud-stick)
+./run test         run the tests
+./run update       pull the latest hud and refresh its packages
+./run install      put a 'hud' command on your PATH (tracks this folder)
+EOF
+        ;;
+    *)
+        echo "unknown command: $cmd (try ./run help)" >&2
+        exit 2 ;;
+esac

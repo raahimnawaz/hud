@@ -8,9 +8,14 @@ leaving the keyboard.
 ![HUD](docs/main-lattice.svg)
 
 ```bash
-uvx hud-console          # try it
-uv tool install hud-console
+git clone https://github.com/raahimnawaz/hud && cd hud
+./run                    # start hud (needs uv; the script says how to get it)
+./run install            # optional: a `hud` command you can run from anywhere
 ```
+
+`./run help` lists the rest: `stick` builds a portable hud, `test` runs the
+tests, `update` pulls the latest and refreshes packages. To try it without
+cloning: `uvx --from git+https://github.com/raahimnawaz/hud hud`.
 
 ---
 
@@ -178,11 +183,11 @@ shutdown confirm executes nothing at all, and 9/9 schematic-parser checks
 against a hierarchical fixture.
 
 ```bash
-uv run pytest        # 27 tests, no KiCad or network required
+./run test           # 27 tests, no KiCad or network required
 ```
 
 **Portable mode (built, macOS only so far).** Build a stick, or any folder,
-with `uv run --extra stick python scripts/make_stick.py /Volumes/HUD`, then start hud with
+with `./run stick /Volumes/HUD`, then start hud with
 that folder's `hud.command`. From source, use `uv run hud --portable /Volumes/HUD`.
 What is verified:
 
