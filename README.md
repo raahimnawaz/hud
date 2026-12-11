@@ -187,7 +187,8 @@ uv run pytest        # 16 tests, no KiCad or network required
 - **Gerber export / manufacturing packaging.**
 - **In-console project creation** — projects are auto-derived or declared in
   YAML; there is no creation form.
-- **Portable mode, drive and board management, background jobs.** Planned;
+- **Portable mode, the sidecar VM, Nix environments, tmux sessions, drive
+  and board management, background jobs.** Planned;
   see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
 
@@ -209,7 +210,8 @@ everything from the stick onward is planned, and the steps below say what
 STICK/
 ├── hud.command  hud.sh  hud.bat     one launcher per OS
 ├── bin/         hud for each OS     self-contained, signed, no Python needed
-├── vm/          tiny Linux image    + a VM runner per OS (the sidecar)
+├── vm/          NixOS image         + a VM runner per OS (the sidecar)
+├── nix-cache/   package cache       the projects' pinned toolchains, for offline use
 ├── hud-data/    (encrypted)         config, projects, hosts, drive rules
 │   ├── audit.log                    every action: time, host, command, outcome
 │   └── snapshots/                   every file as it was before hud changed it
@@ -233,13 +235,31 @@ same `Host` × `Platform` seam: the **host** you plugged into (local), the
 CAN and anything risky), and **your own workstation** (SSH, the fallback
 when a host allows nothing to run).
 
+**Three existing tools do the heavy lifting, each for one job; hud composes
+them rather than reimplementing any:**
+
+- **Nix** says exactly what a project needs. A project's `flake.nix` lists
+  its toolchain and `flake.lock` pins every version, so the environment is
+  identical on any machine. Nix runs in the sidecar VM and on your own
+  machines, never on the host you plugged into (installing it needs admin);
+  the VM image is itself built by Nix, and the stick carries a package cache
+  so environments load offline.
+- **SSH** reaches everything that is not the host: the sidecar and your
+  workstation, one multiplexed connection each, authenticated by a hardware
+  key.
+- **tmux** keeps work alive and lays it out. It runs on the target, and
+  every job hud starts there is a named session that survives hud closing
+  or crashing (and, on your workstation, the stick being pulled).
+
 **A session, end to end:** plug into a team laptop to change a strategy
 parameter. hud opens in observe mode; you type the host's name to unlock it;
 you edit the parameter file, and hud snapshots it to the stick, shows the
 diff, applies it as a confirmed action and logs it. The model misbehaves;
 one key restores the file byte for byte, also logged. A tool needs
-rebuilding, so hud starts the sidecar and runs the build there as a
-background job. You eject; hud waits for jobs, flushes the log, and reports
+rebuilding, so hud starts the sidecar, enters the project's Nix environment
+there from the stick's cache, and runs the build in its own tmux session;
+hud shows its progress, and you can attach to it, detach, or close hud
+without stopping it. You eject; hud waits for jobs, flushes the log, and reports
 the stick safe to pull, with nothing left on the laptop. If the laptop
 blocks USB or virtualization, which a real team machine probably does, the
 same session runs from an IT-approved network share, or the stick only
@@ -276,7 +296,7 @@ What it takes:
   in CI with PyInstaller or Nuitka over a standalone Python, so the host
   needs no Python, no `uv` and no network. Windows comes first in practice:
   most team and lab machines run it, and that backend is still unexercised
-  (step 7).
+  (step 8).
 - **Everything lives on the stick.** `HUD_CONFIG_DIR` already exists; portable
   mode sets it to `<stick>/hud-data/` and also redirects every other write:
   Textual's cache, Python bytecode (`PYTHONDONTWRITEBYTECODE`), logs, and the
@@ -334,8 +354,9 @@ cleanly instead of raising.
 
 ### 3. The sidecar VM
 
-A small Linux VM shipped on the stick (Alpine or a NixOS image built in CI
-from its own repo, about 150–300 MB) that hud starts and then talks to as an
+A small Linux VM shipped on the stick: a NixOS image built in CI from its
+own repo, so every stick carries the same system (about 300 MB before any
+project toolchains) that hud starts and then talks to as an
 `SSHHost`, so it appears in the console as a second machine next to the
 host. It gives every host the same Linux toolchain, including SocketCAN for
 USB CAN adapters, serial tools and flashing, without a reboot. It starts
@@ -356,11 +377,39 @@ boot Linux from USB at all. A pentest distro such as BlackArch as the base
 was dropped too: tens of gigabytes, almost none of it engineering tooling,
 and offensive tools on a team machine break most IT policies.
 
+Project toolchains come from a package cache on the stick (a Nix binary
+cache holding the closures of each project's `flake.lock`), so nothing needs
+the network. That is what drives the stick's size: a ROS toolchain alone can
+run to several GB, so a stick holding a few projects wants 64 GB or more.
+
 Done when: on this Mac and on a Linux box, hud starts the sidecar in under
 5 s, lists it as a target, runs a build there as a job, and passes a USB
-serial device through to it.
+serial device through to it; rebuilding the image from the same commit gives
+the same store paths.
 
-### 4. Commit the safety tests
+### 4. Project environments and persistent sessions
+
+**Environments.** The projects plugin already reads capabilities off disk;
+`flake.nix` becomes one. Such a project gets **Enter environment**, which
+runs `nix develop` on the chosen target (sidecar or workstation), pinned by
+its `flake.lock`. Projects without a flake keep working as today.
+
+**Sessions.** Every job hud starts on a target is a tmux session named
+`hud·<project>·<job>`. hud lists them in a panel from `tmux ls -F`, shows
+each one's last lines from `tmux capture-pane` without attaching, and offers
+**Attach** (a real terminal running `ssh -t <target> tmux attach -t …`),
+**Detach** and **Stop** (`CAUTION`). Restarting hud finds the sessions still
+running and picks them up again.
+
+**Layouts.** **Engage** on a project with a flake builds one tmux window inside
+that environment, split into editor, build, serial monitor and logs, from a
+per-project layout in `projects.yaml` with a sensible default.
+
+Done when: a build started from hud keeps running after hud quits, hud
+reattaches to it on restart and shows its output, and Engage produces the
+same layout on the sidecar and on the workstation.
+
+### 5. Commit the safety tests
 
 The schematic parser has real tests because it is pure and machine-independent.
 The async layer, the confirmation gates and the catalogue rely on end-to-end
@@ -370,7 +419,7 @@ one property where a regression is unacceptable, and portable mode adds two
 more of the same kind (observe mode runs nothing, a revert restores the file
 byte for byte).
 
-### 5. Other drives and boards
+### 6. Other drives and boards
 
 A plugin for the drives and devices plugged in *alongside* the stick:
 
@@ -389,21 +438,25 @@ A plugin for the drives and devices plugged in *alongside* the stick:
   (Arduino, ESP32, STM32 by USB vendor ID), open a serial monitor, and flash
   through PlatformIO when it is installed.
 
-### 6. Background jobs and notifications
+### 7. Background jobs and notifications
 
-Copies, flashes, builds and exports run as tracked jobs with progress in a
-panel, cancellable from the palette, with a system notification when they
-finish or fail. Steps 1 and 5 both need it: eject waits on it, and a flash
-should not tie up the console.
+On the sidecar and remote targets, jobs are the tmux sessions from step 4,
+which already persist; this step adds what tmux does not: progress where it
+can be read (copy sizes, flash stages), a system notification when a job
+finishes or fails, and cancelling from the palette. Work that runs on the
+host itself, such as copying to a drive, needs its own small runner,
+because nothing is installed there to keep it alive. Steps 1 and 6 both need
+this: eject waits on running jobs, and a flash should not tie up the
+console.
 
-### 7. Verify Linux and Windows
+### 8. Verify Linux and Windows
 
 The platform backends are written and unexercised. Each needs one session on a
 real host confirming power verbs, process enumeration, and app detection. Until
 then they should be treated as untested code that happens to compile. Portable
 mode makes Windows the priority.
 
-### 8. Remote GPU telemetry
+### 9. Remote GPU telemetry
 
 Directly unblocked by (2), and what makes the "unified compute telemetry" claim
 honest rather than aspirational. `nvidia-smi --query-gpu=utilization.gpu,
@@ -412,28 +465,28 @@ sampled on its own interval, plotted as a braille sparkline. The point is
 watching VRAM when a sim workload launches — which is exactly the case that
 cannot be measured locally on Apple Silicon.
 
-### 9. Gerber export and manufacturing preflight
+### 10. Gerber export and manufacturing preflight
 
 The BOM half of the hardware pipeline is done; this is the other half. Export
 via `kicad-cli pcb export gerbers` when KiCad is present, zip the output, and
 run a preflight against the board summary already parsed from `.kicad_pcb` —
 copper layer count, unfootprinted parts, missing drill file. Unlike BOM
 extraction this genuinely needs KiCad installed, because Gerber generation is
-not something to reimplement. The zip can then go out through step 5.
+not something to reimplement. The zip can then go out through step 6.
 
-### 10. Docker via the socket
+### 11. Docker via the socket
 
 Replace CLI polling with the Unix socket, so container state streams rather
 than being sampled every five seconds. Also removes a process spawn per probe.
 Worth doing after (2) so the same code path serves a remote Docker host.
 
-### 11. In-console project creation
+### 12. In-console project creation
 
 Projects are auto-derived or hand-written in YAML today. A creation form —
 name, root, pick repos, pick apps, pick containers — closes the loop so the
 console can define work as well as display it.
 
-### 12. The demo GIF
+### 13. The demo GIF
 
 `demo.tape` is ready (`brew install vhs && vhs demo.tape`);; a moving demo is
 what a terminal tool needs most.
