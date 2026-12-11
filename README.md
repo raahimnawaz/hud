@@ -193,6 +193,58 @@ uv run pytest        # 16 tests, no KiCad or network required
 
 ---
 
+## Where it is going
+
+Today hud is a console you install on your own machine. The plan makes it a
+console you carry: it lives on a USB stick, runs on whatever computer you plug
+into, starts read-only there, makes every change reviewable and reversible,
+and leaves nothing behind. About a third of it exists (the console, plugins,
+Danger gates, the Host × Platform split, projects, the KiCad parser);
+everything from the stick onward is planned, and the steps below say what
+"done" means for each.
+
+**On the stick:**
+
+```
+STICK/
+├── hud.command  hud.sh  hud.bat     one launcher per OS
+├── bin/         hud for each OS     self-contained, signed, no Python needed
+├── vm/          tiny Linux image    + a VM runner per OS (the sidecar)
+├── hud-data/    (encrypted)         config, projects, hosts, drive rules
+│   ├── audit.log                    every action: time, host, command, outcome
+│   └── snapshots/                   every file as it was before hud changed it
+└── manifest.sig                     signed file hashes, checked at launch
+```
+
+**When it is plugged in:**
+
+1. The launcher checks `manifest.sig`; a modified stick refuses to start.
+2. Every write is pointed at the stick: config, caches, logs, the SSH
+   `ControlPath`.
+3. An unknown host gets **observe mode**: everything visible, nothing runs
+   until you type a confirmation that names the host.
+4. Plugins survey the host on their own intervals: which catalogue tools
+   are installed, what is running, which projects exist, which drives and
+   boards are attached.
+
+**While it runs**, three kinds of machine appear as targets, all through the
+same `Host` × `Platform` seam: the **host** you plugged into (local), the
+**sidecar VM** started from the stick (SSH to a VM, for builds, flashing,
+CAN and anything risky), and **your own workstation** (SSH, the fallback
+when a host allows nothing to run).
+
+**A session, end to end:** plug into a team laptop to change a strategy
+parameter. hud opens in observe mode; you type the host's name to unlock it;
+you edit the parameter file, and hud snapshots it to the stick, shows the
+diff, applies it as a confirmed action and logs it. The model misbehaves;
+one key restores the file byte for byte, also logged. A tool needs
+rebuilding, so hud starts the sidecar and runs the build there as a
+background job. You eject; hud waits for jobs, flushes the log, and reports
+the stick safe to pull, with nothing left on the laptop. If the laptop
+blocks USB or virtualization, which a real team machine probably does, the
+same session runs from an IT-approved network share, or the stick only
+carries the SSH route home.
+
 ## Next steps
 
 Ordered by what unblocks the most, not by what is easiest. Nothing below is
@@ -224,7 +276,7 @@ What it takes:
   in CI with PyInstaller or Nuitka over a standalone Python, so the host
   needs no Python, no `uv` and no network. Windows comes first in practice:
   most team and lab machines run it, and that backend is still unexercised
-  (step 6).
+  (step 7).
 - **Everything lives on the stick.** `HUD_CONFIG_DIR` already exists; portable
   mode sets it to `<stick>/hud-data/` and also redirects every other write:
   Textual's cache, Python bytecode (`PYTHONDONTWRITEBYTECODE`), logs, and the
@@ -280,7 +332,35 @@ Done when: `ssh workstation true` returns in <20ms warm under `ControlMaster`,
 a remote host appears in the console, and shutting it down marks it `OFFLINE`
 cleanly instead of raising.
 
-### 3. Commit the safety tests
+### 3. The sidecar VM
+
+A small Linux VM shipped on the stick (Alpine or a NixOS image built in CI
+from its own repo, about 150–300 MB) that hud starts and then talks to as an
+`SSHHost`, so it appears in the console as a second machine next to the
+host. It gives every host the same Linux toolchain, including SocketCAN for
+USB CAN adapters, serial tools and flashing, without a reboot. It starts
+from a clean snapshot each session, and it sees the host's files only
+through a folder shared on purpose.
+
+| Host | Runner | Needs |
+|---|---|---|
+| macOS (Apple Silicon included) | Virtualization.framework via a signed `vfkit` | nothing beyond the signature |
+| Linux | QEMU + KVM | access to `/dev/kvm` |
+| Windows | QEMU + WHPX, or `wsl --import` of the same image | the hypervisor enabled (usually admin, once) |
+
+hud itself stays on the host, because a VM cannot see the host's processes,
+apps or files, and those are what hud is for. Considered and dropped:
+booting the stick as its own OS. It needs a reboot, which rules out a live
+machine; Secure Boot rejects unsigned images; and Apple Silicon Macs cannot
+boot Linux from USB at all. A pentest distro such as BlackArch as the base
+was dropped too: tens of gigabytes, almost none of it engineering tooling,
+and offensive tools on a team machine break most IT policies.
+
+Done when: on this Mac and on a Linux box, hud starts the sidecar in under
+5 s, lists it as a target, runs a build there as a job, and passes a USB
+serial device through to it.
+
+### 4. Commit the safety tests
 
 The schematic parser has real tests because it is pure and machine-independent.
 The async layer, the confirmation gates and the catalogue rely on end-to-end
@@ -290,7 +370,7 @@ one property where a regression is unacceptable, and portable mode adds two
 more of the same kind (observe mode runs nothing, a revert restores the file
 byte for byte).
 
-### 4. Other drives and boards
+### 5. Other drives and boards
 
 A plugin for the drives and devices plugged in *alongside* the stick:
 
@@ -309,21 +389,21 @@ A plugin for the drives and devices plugged in *alongside* the stick:
   (Arduino, ESP32, STM32 by USB vendor ID), open a serial monitor, and flash
   through PlatformIO when it is installed.
 
-### 5. Background jobs and notifications
+### 6. Background jobs and notifications
 
 Copies, flashes, builds and exports run as tracked jobs with progress in a
 panel, cancellable from the palette, with a system notification when they
-finish or fail. Steps 1 and 4 both need it: eject waits on it, and a flash
+finish or fail. Steps 1 and 5 both need it: eject waits on it, and a flash
 should not tie up the console.
 
-### 6. Verify Linux and Windows
+### 7. Verify Linux and Windows
 
 The platform backends are written and unexercised. Each needs one session on a
 real host confirming power verbs, process enumeration, and app detection. Until
 then they should be treated as untested code that happens to compile. Portable
 mode makes Windows the priority.
 
-### 7. Remote GPU telemetry
+### 8. Remote GPU telemetry
 
 Directly unblocked by (2), and what makes the "unified compute telemetry" claim
 honest rather than aspirational. `nvidia-smi --query-gpu=utilization.gpu,
@@ -332,28 +412,28 @@ sampled on its own interval, plotted as a braille sparkline. The point is
 watching VRAM when a sim workload launches — which is exactly the case that
 cannot be measured locally on Apple Silicon.
 
-### 8. Gerber export and manufacturing preflight
+### 9. Gerber export and manufacturing preflight
 
 The BOM half of the hardware pipeline is done; this is the other half. Export
 via `kicad-cli pcb export gerbers` when KiCad is present, zip the output, and
 run a preflight against the board summary already parsed from `.kicad_pcb` —
 copper layer count, unfootprinted parts, missing drill file. Unlike BOM
 extraction this genuinely needs KiCad installed, because Gerber generation is
-not something to reimplement. The zip can then go out through step 4.
+not something to reimplement. The zip can then go out through step 5.
 
-### 9. Docker via the socket
+### 10. Docker via the socket
 
 Replace CLI polling with the Unix socket, so container state streams rather
 than being sampled every five seconds. Also removes a process spawn per probe.
 Worth doing after (2) so the same code path serves a remote Docker host.
 
-### 10. In-console project creation
+### 11. In-console project creation
 
 Projects are auto-derived or hand-written in YAML today. A creation form —
 name, root, pick repos, pick apps, pick containers — closes the loop so the
 console can define work as well as display it.
 
-### 11. The demo GIF
+### 12. The demo GIF
 
 `demo.tape` is ready (`brew install vhs && vhs demo.tape`);; a moving demo is
 what a terminal tool needs most.
