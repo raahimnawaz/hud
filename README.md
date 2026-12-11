@@ -17,6 +17,39 @@ git clone https://github.com/raahimnawaz/hud && cd hud
 tests, `update` pulls the latest and refreshes packages. To try it without
 cloning: `uvx --from git+https://github.com/raahimnawaz/hud hud`.
 
+### The Rust build
+
+hud is being rewritten in Rust in [`rs/`](rs/), and the Rust build will replace
+the Python one. It already does everything below, and it adds:
+
+- **Live vitals** in the left column: a bar for each CPU core, CPU history,
+  memory, network in and out, and the top processes, sampled once a second.
+- **Your machines on the sphere.** hud's own hosts, the hosts in
+  `~/.ssh/config` and running Tailscale peers become points linked to this
+  one. Reachability is a plain TCP connect to the SSH port: nothing logs in.
+- **A file browser** (F2): an icon grid of the selected project's folder, with
+  the disks it lives on underneath. Opening a file goes through the same gate
+  as every other action.
+- **A terminal** (F3): a real shell in the selected project. In observe mode
+  it waits for the unlock. From a stick it skips the host's startup files and
+  keeps its history on the stick, and every shell is in the audit log.
+
+```bash
+./run rs             # build and start the Rust hud (needs cargo)
+./run rs-stick DIR   # a portable Rust hud: 2.6 MB, against 25 MB for Python
+./run rs-test        # its tests
+```
+
+It reads the same config, catalogue and stick files as the Python build, so
+one stick works with either. Measured on an M-series Mac, with the sphere
+animating at 20 fps, the Rust process uses **4.8%** of one core (0.58 s of
+CPU in 12 s) and about 11 MB of memory. This counts hud's own process only,
+not the git and tool probes it starts.
+
+The terminal profile in `config/ghostty-hud` uses **Fira Mono**, the open
+font eDEX-UI used for its terminal (`brew install --cask
+font-fira-mono-nerd-font`).
+
 ---
 
 ## What it actually solves

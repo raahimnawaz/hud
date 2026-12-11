@@ -83,6 +83,16 @@ def build_binary(out: Path) -> None:
         shutil.copytree(Path(tmp) / "dist" / "hud", out / "hud", symlinks=True)
 
 
+def build_rust(out: Path) -> None:
+    """The Rust build is one self-contained binary: no interpreter to unpack."""
+    subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=REPO / "rs", check=True)
+    exe = REPO / "rs" / "target" / "release" / ("hud.exe" if platform.system() == "Windows" else "hud")
+    if out.exists():
+        shutil.rmtree(out)
+    (out / "hud").mkdir(parents=True)
+    shutil.copy2(exe, out / "hud" / exe.name)
+
+
 def write_layout(root: Path) -> None:
     (root / MARKER).write_text(MARKER_TEXT)
     (root / "hud-data" / "config").mkdir(parents=True, exist_ok=True)
@@ -98,13 +108,15 @@ def write_layout(root: Path) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if a != "--rust"]
+    rust = "--rust" in sys.argv[1:]
+    if len(args) != 1:
         sys.exit(__doc__)
-    root = Path(sys.argv[1]).resolve()
+    root = Path(args[0]).resolve()
     root.mkdir(parents=True, exist_ok=True)
     target = root / "bin" / platform_dir()
     print(f"building hud for {platform_dir()} into {target}")
-    build_binary(target)
+    (build_rust if rust else build_binary)(target)
     write_layout(root)
     m = manifest.build(root)
     print(f"wrote {len(m['files'])} file hashes to {root / manifest.NAME}")

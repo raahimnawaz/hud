@@ -18,9 +18,17 @@
 #   not supported for this window style
 # Keeping the titlebar costs one row and avoids a hard crash.
 
+# Fira Mono, the open font eDEX-UI used for its terminal, with JetBrains Mono
+# behind it for any glyph Fira lacks. Install: brew install --cask
+# font-fira-mono-nerd-font
+font-family = "FiraMono Nerd Font Mono"
 font-family = "JetBrainsMono Nerd Font Mono"
 font-size = 13
 font-thicken = true
+
+# Option acts as Alt, so alt+1..4 reach hud's pane tabs (on a laptop the
+# F-keys are usually media keys).
+macos-option-as-alt = true
 
 # lattice palette — matches the HUD's default theme.
 background = #0a0b0c

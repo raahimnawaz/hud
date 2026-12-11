@@ -8,6 +8,15 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
 fi
 
+# Rust lives in ~/.cargo/bin, which a fresh shell may not have on PATH.
+need_cargo() {
+    PATH="$HOME/.cargo/bin:$PATH"
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "the Rust build needs cargo: curl https://sh.rustup.rs -sSf | sh" >&2
+        exit 1
+    fi
+}
+
 cmd="${1:-start}"
 [ $# -gt 0 ] && shift
 
@@ -19,6 +28,19 @@ case "$cmd" in
         uv run --extra stick python scripts/make_stick.py "$dir"
         echo
         echo "start it with: $dir/hud.command" ;;
+    rs)
+        need_cargo
+        cargo build --release --quiet --manifest-path rs/Cargo.toml
+        exec rs/target/release/hud "$@" ;;
+    rs-stick)
+        need_cargo
+        dir="${1:-$HOME/hud-stick}"
+        uv run python scripts/make_stick.py --rust "$dir"
+        echo
+        echo "start it with: $dir/hud.command" ;;
+    rs-test)
+        need_cargo
+        exec cargo test -q --manifest-path rs/Cargo.toml "$@" ;;
     test)
         exec uv run --extra dev pytest -q "$@" ;;
     update)
@@ -35,6 +57,11 @@ case "$cmd" in
 ./run test         run the tests
 ./run update       pull the latest hud and refresh its packages
 ./run install      put a 'hud' command on your PATH (tracks this folder)
+
+the Rust build (rs/), which will replace the Python one:
+./run rs           build and start it
+./run rs-stick DIR build a portable Rust hud into DIR
+./run rs-test      run its tests
 EOF
         ;;
     *)
