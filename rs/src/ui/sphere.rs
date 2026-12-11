@@ -222,7 +222,8 @@ impl Sphere {
                 canvas.plot(px as i32 + dx, py as i32 + dy, b);
             }
         }
-        if !self.markers.is_empty() {
+        // This machine is always on the map: the point every link starts from.
+        {
             let (px, py, _) = project(home);
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1), (-1, 0), (0, -1), (2, 0), (0, 2), (-1, -1), (2, 2)] {
                 canvas.plot(px as i32 + dx, py as i32 + dy, 1.0);

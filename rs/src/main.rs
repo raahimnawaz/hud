@@ -7,7 +7,7 @@ mod ui;
 use std::io::stdout;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture};
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::{CrosstermBackend, TestBackend};
@@ -60,7 +60,7 @@ fn main() {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(8) {
             app.tick(0.05);
-            if !app.projects.projects.is_empty() && !app.systems.apps.iter().all(|a| a.status == crate::panels::systems::Status::Absent) {
+            if !app.projects.projects.is_empty() && app.vitals.ready && !app.systems.apps.iter().all(|a| a.status == crate::panels::systems::Status::Absent) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -68,19 +68,25 @@ fn main() {
         for _ in 0..10 {
             app.tick(0.05);
         }
+        // Lay the screen out once, as a live run would before any key.
+        term.draw(|f| app.draw(f)).unwrap();
         // --keys feeds keystrokes first: \n is enter, \e is esc, \t is tab.
         if let Some(keys) = args.iter().position(|a| a == "--keys").and_then(|k| args.get(k + 1)) {
             use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-            let keys = keys.replace("\\n", "\n").replace("\\e", "\x1b").replace("\\t", "\t");
+            let keys = keys.replace("\\n", "\n").replace("\\e", "\x1b").replace("\\t", "\t").replace("\\F1", "\u{e001}").replace("\\F2", "\u{e002}").replace("\\F3", "\u{e003}").replace("\\F4", "\u{e004}");
             for c in keys.chars() {
                 let code = match c {
                     '\n' => KeyCode::Enter,
                     '\x1b' => KeyCode::Esc,
                     '\t' => KeyCode::Tab,
+                    '\u{e001}'..='\u{e004}' => KeyCode::F((c as u32 - 0xe000) as u8),
                     c => KeyCode::Char(c),
                 };
                 app.on_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
                 app.tick(0.05);
+                term.draw(|f| app.draw(f)).unwrap();
+                // Give a new shell a moment to draw its prompt.
+                std::thread::sleep(Duration::from_millis(if c == '\u{e003}' || c == '\n' { 600 } else { 10 }));
             }
         }
         term.draw(|f| app.draw(f)).unwrap();
@@ -100,13 +106,13 @@ fn main() {
 
 fn restore() {
     let _ = disable_raw_mode();
-    let _ = execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture);
+    let _ = execute!(stdout(), DisableFocusChange, DisableBracketedPaste, LeaveAlternateScreen, DisableMouseCapture);
 }
 
 fn run(cfg: Config) -> anyhow::Result<()> {
     let fps = cfg.sphere_fps.max(1);
     enable_raw_mode()?;
-    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
@@ -119,7 +125,10 @@ fn run(cfg: Config) -> anyhow::Result<()> {
     let result = (|| -> anyhow::Result<()> {
         while !app.quit {
             term.draw(|f| app.draw(f))?;
-            let wait = frame.saturating_sub(last.elapsed());
+            // Unfocused, the sphere rests and a few redraws a second keep the
+            // clock and vitals current at a fraction of the cost.
+            let period = if app.window_focused { frame } else { Duration::from_millis(250) };
+            let wait = period.saturating_sub(last.elapsed());
             if event::poll(wait)? {
                 app.on_event(event::read()?);
                 while event::poll(Duration::ZERO)? {

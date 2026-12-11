@@ -20,7 +20,11 @@ use crate::core::config::Config;
 use crate::core::host::Host;
 use crate::core::portable::{self, KnownMachines, Stick};
 use crate::core::target::{gate_for, power_action, run_action, Gate, RunError, Target};
+use crate::panels::files::FilesView;
+use crate::panels::machines::{self, Machine};
 use crate::panels::projects::{scan as scan_projects, Project, ProjectsPanel};
+use crate::panels::term::Term;
+use crate::panels::vitals::{self, Vitals};
 use crate::panels::systems::{App as SysApp, SystemsPanel};
 use crate::ui::sphere::{Sphere, State as SphereState};
 use crate::ui::theme::{parse_hex, Theme, THEMES};
@@ -30,17 +34,34 @@ pub enum Msg {
     Projects(Vec<Project>),
     Systems(Vec<SysApp>),
     Done { action: Action, target: String, result: Result<Completed, String> },
+    Vitals(Vitals),
+    Machines(Vec<Machine>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Projects,
+    Pane,
     Systems,
+}
+
+/// The pane under the projects table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Detail,
+    Files,
+    Terminal,
+}
+
+/// What an unlock leads to once the machine name is typed.
+enum After {
+    Run(Action),
+    Shell,
 }
 
 enum Modal {
     Confirm { action: Action, gate: Gate, input: String },
-    Unlock { action: Action, input: String },
+    Unlock { action: Action, then: After, input: String },
     Palette { query: String, sel: usize },
 }
 
@@ -70,6 +91,13 @@ pub struct App {
     pub projects: ProjectsPanel,
     pub systems: SystemsPanel,
     pub focus: Focus,
+    pub tab: Tab,
+    pub files: FilesView,
+    term: Option<Term>,
+    pub vitals: Vitals,
+    pub machines: Vec<Machine>,
+    /// The terminal window has focus; the sphere rests when it does not.
+    pub window_focused: bool,
     sphere: Sphere,
     modal: Option<Modal>,
     notices: VecDeque<Notice>,
@@ -89,6 +117,7 @@ pub struct App {
 struct Areas {
     projects_table: Rect,
     systems_table: Rect,
+    pane: Rect,
 }
 
 impl App {
@@ -123,6 +152,8 @@ impl App {
 
         let inspect_id = Arc::new(Mutex::new(None));
         let (wake_projects, wake_systems) = Self::start_scanners(&cfg, tx.clone(), inspect_id.clone());
+        vitals::spawn_sampler(tx.clone(), Msg::Vitals);
+        machines::spawn_watcher(cfg.clone(), tx.clone(), Msg::Machines);
 
         let theme = crate::ui::theme::by_name(&cfg.theme);
         let mut app = App {
@@ -137,6 +168,12 @@ impl App {
             known,
             observe,
             focus: Focus::Projects,
+            tab: Tab::Detail,
+            files: FilesView::new(),
+            term: None,
+            vitals: Vitals::default(),
+            machines: vec![],
+            window_focused: true,
             sphere,
             modal: None,
             notices: VecDeque::new(),
@@ -251,13 +288,30 @@ impl App {
                     self.pending = self.pending.saturating_sub(1);
                 }
                 Msg::Done { action, target, result } => self.finish(action, &target, result),
+                Msg::Vitals(v) => self.vitals = v,
+                Msg::Machines(m) => {
+                    self.sphere.markers = m
+                        .iter()
+                        .map(|m| {
+                            let (lat, lon) = machines::place(&m.name);
+                            let online = m.online.unwrap_or(false);
+                            crate::ui::sphere::Marker { lat, lon, online, linked: true }
+                        })
+                        .collect();
+                    self.machines = m;
+                }
             }
         }
         if self.pending == 0 && self.sphere.state() == SphereState::Polling {
             self.sphere.set_state(SphereState::Idle);
         }
         *self.inspect_id.lock().unwrap() = self.systems.selected_id();
-        self.sphere.tick(dt);
+        if self.window_focused {
+            self.sphere.tick(dt);
+        }
+        if let Some(p) = self.projects.selected().map(|p| p.root.clone()) {
+            self.files.follow(&p);
+        }
         self.notices.retain(|n| n.at.elapsed() < Duration::from_secs(if n.error { 10 } else { 4 }));
         if let Some(b) = &mut self.boot {
             let now = Instant::now();
@@ -316,7 +370,7 @@ impl App {
 
     pub fn dispatch(&mut self, action: Action) {
         if self.observe {
-            self.modal = Some(Modal::Unlock { action, input: String::new() });
+            self.modal = Some(Modal::Unlock { action: action.clone(), then: After::Run(action), input: String::new() });
             return;
         }
         self.gate(action);
@@ -383,12 +437,58 @@ impl App {
         self.audit.record(&Action::from_vec(format!("unlock {}", self.machine), vec![], Danger::Safe), &label, "unlocked", None, "");
     }
 
+    fn shell_action(&self) -> Action {
+        let cwd = self.files.root.display().to_string();
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+        Action::from_vec(format!("Open a shell in {cwd}"), vec![shell], Danger::Safe)
+    }
+
+    /// Start the embedded shell in the selected project. In observe mode it
+    /// asks for the unlock first: a shell can do anything.
+    fn start_shell(&mut self) {
+        if self.observe {
+            self.modal = Some(Modal::Unlock { action: self.shell_action(), then: After::Shell, input: String::new() });
+            return;
+        }
+        let cwd = if self.files.root.as_os_str().is_empty() { portable::home() } else { self.files.root.clone() };
+        let state = self.stick.as_ref().map(|_| portable::state_dir());
+        let (rows, cols) = (self.areas.pane.height.max(5), self.areas.pane.width.max(20));
+        let label = self.targets["local"].label();
+        let action = self.shell_action();
+        match Term::spawn(&cwd, state.as_deref(), rows, cols) {
+            Ok(t) => {
+                self.audit.record(&action, &label, "done", None, "");
+                self.term = Some(t);
+                self.focus = Focus::Pane;
+            }
+            Err(e) => {
+                self.audit.record(&action, &label, "failed", None, &e.to_string());
+                self.notify(format!("could not start a shell: {e}"), true);
+            }
+        }
+    }
+
+    fn select_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.focus = Focus::Pane;
+        if tab == Tab::Terminal && self.term.is_none() {
+            self.start_shell();
+        }
+    }
+
     // ----- input ------------------------------------------------------------
 
     pub fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Key(k) if k.kind != crossterm::event::KeyEventKind::Release => self.on_key(k),
             Event::Mouse(m) => self.on_mouse(m),
+            Event::Paste(text) => {
+                if let (Focus::Pane, Tab::Terminal, Some(t)) = (self.focus, self.tab, self.term.as_mut()) {
+                    t.paste(&text);
+                }
+            }
+            Event::FocusGained => self.window_focused = true,
+            Event::FocusLost => self.window_focused = false,
             _ => {}
         }
     }
@@ -406,6 +506,8 @@ impl App {
                     if row < self.projects.projects.len() {
                         self.projects.table.select(Some(row));
                     }
+                } else if hit(self.areas.pane) {
+                    self.focus = Focus::Pane;
                 } else if hit(self.areas.systems_table) {
                     self.focus = Focus::Systems;
                     let row = (m.row - self.areas.systems_table.y - 1) as usize + self.systems.table.offset();
@@ -415,8 +517,18 @@ impl App {
                     }
                 }
             }
-            MouseEventKind::ScrollDown => self.move_sel(1),
-            MouseEventKind::ScrollUp => self.move_sel(-1),
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let d = if m.kind == MouseEventKind::ScrollDown { 1 } else { -1 };
+                if hit(self.areas.pane) {
+                    match (self.tab, self.term.as_mut()) {
+                        (Tab::Terminal, Some(t)) => t.scroll_by(-3 * d),
+                        (Tab::Files, _) => self.files.move_by(0, d),
+                        _ => {}
+                    }
+                } else {
+                    self.move_sel(d);
+                }
+            }
             _ => {}
         }
     }
@@ -424,6 +536,10 @@ impl App {
     fn move_sel(&mut self, d: i32) {
         match self.focus {
             Focus::Projects => self.projects.move_by(d),
+            Focus::Pane => match self.tab {
+                Tab::Files => self.files.move_by(0, d),
+                _ => self.projects.move_by(d),
+            },
             Focus::Systems => {
                 self.systems.move_by(d);
                 let _ = self.wake_systems.send(());
@@ -445,6 +561,52 @@ impl App {
             self.on_modal_key(modal, k);
             return;
         }
+        // F1–F4, or alt+1–4: the pane tabs, and leaving the pane. They work
+        // even inside the shell, which takes every other key.
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        match (k.code, alt) {
+            (KeyCode::F(1), _) | (KeyCode::Char('1'), true) => return self.select_tab(Tab::Detail),
+            (KeyCode::F(2), _) | (KeyCode::Char('2'), true) => return self.select_tab(Tab::Files),
+            (KeyCode::F(3), _) | (KeyCode::Char('3'), true) => return self.select_tab(Tab::Terminal),
+            (KeyCode::F(4), _) | (KeyCode::Char('4'), true) => {
+                self.focus = Focus::Projects;
+                return;
+            }
+            _ => {}
+        }
+        if self.focus == Focus::Pane && self.tab == Tab::Terminal {
+            match self.term.as_mut() {
+                Some(t) if !t.exited() => t.on_key(k),
+                _ if k.code == KeyCode::Enter => self.start_shell(),
+                _ => {}
+            }
+            return;
+        }
+        if self.focus == Focus::Pane && self.tab == Tab::Files {
+            match k.code {
+                KeyCode::Left => return self.files.move_by(-1, 0),
+                KeyCode::Right => return self.files.move_by(1, 0),
+                KeyCode::Up => return self.files.move_by(0, -1),
+                KeyCode::Down => return self.files.move_by(0, 1),
+                KeyCode::Backspace => return self.files.up(),
+                KeyCode::Char('.') => return self.files.toggle_hidden(),
+                KeyCode::Enter => {
+                    if let Some(p) = self.files.activate() {
+                        let a = self.targets["local"].platform.open_path(&p.to_string_lossy());
+                        self.dispatch(a);
+                    }
+                    return;
+                }
+                KeyCode::Char('o') => {
+                    if let Some(p) = self.files.selected_path() {
+                        let a = self.targets["local"].platform.reveal(&p.to_string_lossy());
+                        self.dispatch(a);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match k.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('p') if ctrl => self.modal = Some(Modal::Palette { query: String::new(), sel: 0 }),
@@ -454,8 +616,19 @@ impl App {
                 self.theme = (self.theme + 1) % THEMES.len();
                 self.sphere.accent = Self::sphere_colour(&self.cfg, self.theme);
             }
-            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
-                self.focus = if self.focus == Focus::Projects { Focus::Systems } else { Focus::Projects };
+            KeyCode::Tab | KeyCode::Right => {
+                self.focus = match self.focus {
+                    Focus::Projects => Focus::Pane,
+                    Focus::Pane => Focus::Systems,
+                    Focus::Systems => Focus::Projects,
+                };
+            }
+            KeyCode::BackTab | KeyCode::Left => {
+                self.focus = match self.focus {
+                    Focus::Projects => Focus::Systems,
+                    Focus::Pane => Focus::Projects,
+                    Focus::Systems => Focus::Pane,
+                };
             }
             KeyCode::Down | KeyCode::Char('j') => self.move_sel(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_sel(-1),
@@ -464,8 +637,8 @@ impl App {
             KeyCode::Enter => {
                 // Enter opens the palette narrowed to the selected item.
                 let query = match self.focus {
-                    Focus::Projects => self.projects.selected().map(|p| p.id.clone()),
                     Focus::Systems => self.systems.selected_id(),
+                    _ => self.projects.selected().map(|p| p.id.clone()),
                 };
                 self.modal = Some(Modal::Palette { query: query.unwrap_or_default(), sel: 0 });
             }
@@ -527,7 +700,7 @@ impl App {
                     _ => self.modal = Some(Modal::Confirm { action, gate, input }),
                 }
             }
-            Modal::Unlock { action, mut input } => match k.code {
+            Modal::Unlock { action, then, mut input } => match k.code {
                 KeyCode::Esc => {
                     let target = self.targets["local"].label();
                     self.audit.record(&action, &target, "blocked: observe mode", None, "");
@@ -535,17 +708,20 @@ impl App {
                 }
                 KeyCode::Enter if input.trim() == self.machine => {
                     self.unlock();
-                    self.gate(action);
+                    match then {
+                        After::Run(a) => self.gate(a),
+                        After::Shell => self.start_shell(),
+                    }
                 }
                 KeyCode::Backspace => {
                     input.pop();
-                    self.modal = Some(Modal::Unlock { action, input });
+                    self.modal = Some(Modal::Unlock { action, then, input });
                 }
                 KeyCode::Char(c) => {
                     input.push(c);
-                    self.modal = Some(Modal::Unlock { action, input });
+                    self.modal = Some(Modal::Unlock { action, then, input });
                 }
-                _ => self.modal = Some(Modal::Unlock { action, input }),
+                _ => self.modal = Some(Modal::Unlock { action, then, input }),
             },
         }
     }
@@ -601,19 +777,20 @@ impl App {
         }
         let [top, body, foot] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1)]).areas(area);
         self.draw_top(f.buffer_mut(), top, &t);
-        let [core, proj, sys] = Layout::horizontal([Constraint::Length(32), Constraint::Fill(2), Constraint::Fill(1)]).areas(body);
+        let [core, centre, sys] = Layout::horizontal([Constraint::Length(34), Constraint::Fill(2), Constraint::Fill(1)]).areas(body);
         self.draw_core(f, core, &t);
 
-        let pf = self.focus == Focus::Projects;
-        let block = frame("projects", &self.projects.status(), &t, pf);
+        // Projects table on top, the tabbed pane under it.
+        let rows = self.projects.projects.len() as u16 + 3;
+        let [proj, pane] = Layout::vertical([Constraint::Max(rows.min(centre.height * 2 / 5).max(6)), Constraint::Fill(1)]).areas(centre);
+        let block = frame("projects", &self.projects.status(), &t, self.focus == Focus::Projects);
         let inner = block.inner(proj);
         f.render_widget(block, proj);
-        let [pt, pd] = Layout::vertical([Constraint::Percentage(45), Constraint::Fill(1)]).spacing(1).areas(inner);
-        self.areas.projects_table = pt;
-        self.projects.render_table(pt, f.buffer_mut(), &t);
-        self.projects.render_detail(pd, f.buffer_mut(), &t);
+        self.areas.projects_table = inner;
+        self.projects.render_table(inner, f.buffer_mut(), &t);
+        self.draw_pane(f, pane, &t);
 
-        let block = frame("systems", &self.systems.status(), &t, !pf);
+        let block = frame("systems", &self.systems.status(), &t, self.focus == Focus::Systems);
         let inner = block.inner(sys);
         f.render_widget(block, sys);
         let [st, sd] = Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)]).spacing(1).areas(inner);
@@ -625,6 +802,56 @@ impl App {
         self.draw_notices(f, area, &t);
         if self.modal.is_some() {
             self.draw_modal(f, area, &t);
+        }
+    }
+
+    fn draw_pane(&mut self, f: &mut Frame, area: Rect, t: &Theme) {
+        let focused = self.focus == Focus::Pane;
+        let status = match self.tab {
+            Tab::Detail => String::new(),
+            Tab::Files => self.files.status(),
+            Tab::Terminal => self.term.as_ref().map(|x| x.status()).unwrap_or_default(),
+        };
+        let mut title = vec![Span::raw(" ")];
+        for (i, (tab, name)) in [(Tab::Detail, "DETAIL"), (Tab::Files, "FILES"), (Tab::Terminal, "TERMINAL")].into_iter().enumerate() {
+            let style = if tab == self.tab {
+                Style::new().fg(if focused { t.accent } else { t.fg }).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(t.dim)
+            };
+            title.push(Span::styled(format!("F{} ", i + 1), Style::new().fg(t.faint)));
+            title.push(Span::styled(name, style));
+            title.push(Span::raw("   "));
+        }
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(if focused { t.primary } else { t.faint }))
+            .title(Line::from(title))
+            .title_bottom(Line::from(Span::styled(if status.is_empty() { String::new() } else { format!(" {status} ") }, Style::new().fg(t.dim))).alignment(Alignment::Right));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        let inner = if self.tab == Tab::Terminal { inner } else { inner.inner(ratatui::layout::Margin::new(1, 0)) };
+        self.areas.pane = inner;
+        match self.tab {
+            Tab::Detail => self.projects.render_detail(inner, f.buffer_mut(), t),
+            Tab::Files => self.files.render(inner, f.buffer_mut(), t, focused),
+            Tab::Terminal => match self.term.as_mut() {
+                Some(term) => term.render(inner, f.buffer_mut(), t, focused),
+                None => {
+                    let dim = Style::new().fg(t.dim);
+                    let mut l = vec![Line::raw(""), Line::styled("  No shell running.", Style::new().fg(t.fg))];
+                    if self.observe {
+                        l.push(Line::styled("  Observe mode: a shell needs this machine unlocked first. Press enter to unlock.", Style::new().fg(t.warning)));
+                    } else {
+                        l.push(Line::styled("  Press enter for a shell in the selected project.", dim));
+                    }
+                    if self.stick.is_some() {
+                        l.push(Line::styled("  From the stick it skips this machine's startup files and keeps its history on the stick.", dim));
+                    }
+                    l.push(Line::styled("  Inside the shell every key goes to it: F1/F2 switch tabs, F4 leaves.", dim));
+                    Paragraph::new(l).wrap(Wrap { trim: false }).render(inner, f.buffer_mut());
+                }
+            },
         }
     }
 
@@ -651,40 +878,60 @@ impl App {
     }
 
     fn draw_core(&mut self, f: &mut Frame, area: Rect, t: &Theme) {
-        let block = frame("core", "", t, false);
+        let up = self.started.elapsed().as_secs();
+        let block = frame("core", &format!("up {:02}:{:02}:{:02}", up / 3600, up % 3600 / 60, up % 60), t, false);
         let inner = block.inner(area);
         f.render_widget(block, area);
-        let sphere_h = (inner.width / 2).min(inner.height.saturating_sub(12)).max(6);
-        let [sp, _, clock, _, facts] =
-            Layout::vertical([Constraint::Length(sphere_h), Constraint::Length(1), Constraint::Length(3), Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+        let shown = self.machines.len().min(3) as u16;
+        let sphere_h = (inner.width / 2).min(inner.height.saturating_sub(24)).max(6);
+        let [sp, net, _, clock, _, vit] = Layout::vertical([
+            Constraint::Length(sphere_h),
+            Constraint::Length(shown.max(1)),
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(inner);
         self.sphere.render(sp, f.buffer_mut());
+        let dim = Style::new().fg(t.dim);
+        let mut lines = vec![];
+        if self.machines.is_empty() {
+            lines.push(Line::styled(" ◉ this machine only", dim));
+        }
+        for m in self.machines.iter().take(3) {
+            let (dot, st) = match m.online {
+                Some(true) => ("●", Style::new().fg(t.success)),
+                Some(false) => ("○", dim),
+                None => ("◌", dim),
+            };
+            let name: String = m.name.chars().take(16).collect();
+            lines.push(Line::from(vec![Span::styled(format!(" {dot} "), st), Span::raw(format!("{name:<16}")), Span::styled(format!(" {}", m.source), dim)]));
+        }
+        if self.machines.len() > 3 {
+            if let Some(last) = lines.last_mut() {
+                last.push_span(Span::styled(format!(" +{}", self.machines.len() - 3), dim));
+            }
+        }
+        Paragraph::new(lines).render(net, f.buffer_mut());
         let digits = segment_clock(&chrono::Local::now().format("%H:%M:%S").to_string());
         Paragraph::new(digits.iter().map(|r| Line::raw(r.clone())).collect::<Vec<_>>())
             .style(Style::new().fg(t.fg))
             .alignment(Alignment::Center)
             .render(clock, f.buffer_mut());
-        let dim = Style::new().fg(t.dim);
-        let up = self.started.elapsed().as_secs();
-        let mut rows: Vec<(String, String)> = vec![
-            ("TARGET".into(), "local".into()),
-            ("SYSTEM".into(), self.targets["local"].platform.id().into()),
-        ];
-        if let Some(s) = &self.stick {
-            rows.push(("MODE".into(), if self.observe { "OBSERVE".into() } else { "UNLOCKED".into() }));
-            rows.push(("MACHINE".into(), self.machine.clone()));
-            let name = s.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(("STICK".into(), name));
-        }
-        rows.push(("UPTIME".into(), format!("{:02}:{:02}:{:02}", up / 3600, up % 3600 / 60, up % 60)));
-        let lines: Vec<Line> = rows.into_iter().map(|(k, v)| Line::from(vec![Span::styled(format!(" {k:<8}"), dim), Span::raw(v)])).collect();
-        Paragraph::new(lines).wrap(Wrap { trim: false }).render(facts, f.buffer_mut());
+        self.vitals.render(vit, f.buffer_mut(), t);
     }
 
     fn draw_footer(&self, buf: &mut Buffer, area: Rect, t: &Theme) {
         let key = Style::new().fg(t.accent);
         let dim = Style::new().fg(t.dim);
         let mut spans = vec![];
-        for (k, d) in [("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "switch"), ("enter", "actions"), ("^p", "commands")] {
+        let keys: &[(&str, &str)] = match (self.focus, self.tab) {
+            (Focus::Pane, Tab::Terminal) if self.term.is_some() => &[("F1", "detail"), ("F2", "files"), ("F4", "leave shell"), ("⇧pgup", "scroll back"), ("^q", "quit hud")],
+            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("F3", "terminal"), ("^q", "quit")],
+            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("F1-3", "detail/files/term"), ("enter", "actions"), ("^p", "commands")],
+        };
+        for (k, d) in keys {
             spans.push(Span::styled(format!(" {k} "), key));
             spans.push(Span::styled(format!("{d} "), dim));
         }
@@ -773,7 +1020,7 @@ impl App {
                 }
                 Paragraph::new(lines).wrap(Wrap { trim: false }).render(inner, f.buffer_mut());
             }
-            Modal::Unlock { action, input } => {
+            Modal::Unlock { action, input, .. } => {
                 let r = Self::centred(area, 66, 16);
                 f.render_widget(Clear, r);
                 let block = Block::default().borders(Borders::ALL).border_type(ratatui::widgets::BorderType::Thick).border_style(Style::new().fg(t.warning)).style(Style::new().bg(t.surface));
