@@ -14,8 +14,8 @@ cyberpunk register:
 
 `arc-reactor` and `matrix` are kept as the loud alternates. Press `t` to cycle.
 
-`accent` doubles as the sphere's idle colour, so switching theme retints the
-core too.
+The sphere is electric blue in every theme (`sphere_color` in config.toml);
+set `sphere_color = "theme"` and it takes each theme's `accent` instead.
 """
 
 from __future__ import annotations

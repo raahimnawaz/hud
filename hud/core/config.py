@@ -30,6 +30,9 @@ class Config:
     project_depth: int = 1
     theme: str = "lattice"
     sphere_fps: int = 20
+    sphere_color: str = "#1f8fff"
+    """Electric blue by default, in every theme. Set it to "theme" to have the
+    sphere follow the theme's accent instead, as it used to."""
     skip_boot: bool = False
     show_absent: bool = False
     """Absent apps are hidden by default. The shipped catalogue covers ~100
@@ -53,6 +56,7 @@ class Config:
             general = data.get("general", {})
             cfg.theme = general.get("theme", cfg.theme)
             cfg.sphere_fps = general.get("sphere_fps", cfg.sphere_fps)
+            cfg.sphere_color = general.get("sphere_color", cfg.sphere_color)
             cfg.skip_boot = general.get("skip_boot", cfg.skip_boot)
             cfg.show_absent = general.get("show_absent", cfg.show_absent)
             cfg.catalogs = general.get("catalogs", cfg.catalogs)

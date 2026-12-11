@@ -55,7 +55,7 @@ class HudApp(App):
 
     def compose(self) -> ComposeResult:
         self.plugins = load_plugins(self.config_data)
-        accent = ACCENTS.get(self.config_data.theme, "#00d9ff")
+        accent = self._sphere_color(self.config_data.theme)
 
         with Horizontal(id="grid"):
             with BracketFrame("core", id="core-panel"):
@@ -102,7 +102,7 @@ class HudApp(App):
             self.push_screen(
                 BootScreen(
                     self.__init_boot_lines(),
-                    accent=ACCENTS.get(self.theme, "#00d9ff"),
+                    accent=self._sphere_color(self.theme),
                     fps=self.config_data.sphere_fps,
                 )
             )
@@ -249,6 +249,11 @@ class HudApp(App):
         idx = names.index(self.theme) if self.theme in names else 0
         self.theme = names[(idx + 1) % len(names)]
 
+    def _sphere_color(self, theme: str) -> str:
+        if self.config_data.sphere_color == "theme":
+            return ACCENTS.get(theme, "#00d9ff")
+        return self.config_data.sphere_color
+
     def watch_theme(self, theme: str) -> None:
         if self._sphere is not None and theme in ACCENTS:
-            self._sphere.set_accent(ACCENTS[theme])
+            self._sphere.set_accent(self._sphere_color(theme))

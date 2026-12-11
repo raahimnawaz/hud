@@ -160,7 +160,7 @@ class CoreSphere(Widget):
     }
     """
 
-    def __init__(self, *, fps: int = 20, accent: str = "#00d9ff", **kwargs) -> None:
+    def __init__(self, *, fps: int = 20, accent: str = "#1f8fff", **kwargs) -> None:
         super().__init__(**kwargs)
         self.fps = fps
         self.accent = accent
@@ -236,7 +236,9 @@ class CoreSphere(Widget):
     def _ramp(self, color: str) -> list[str]:
         ramp = self._ramp_cache.get(color)
         if ramp is None:
-            ramp = build_ramp(color)
+            # A low floor and a gentle curve keep the strokes light: the far
+            # side recedes and mid-depth rings stay thin rather than glowing.
+            ramp = build_ramp(color, floor=0.10, gamma=0.85)
             self._ramp_cache[color] = ramp
         return ramp
 
