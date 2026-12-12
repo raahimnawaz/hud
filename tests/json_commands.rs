@@ -1,0 +1,265 @@
+//! The headless commands an agent calls from a shell: the real binary, a
+//! fake HOME with two git repos, JSON on stdout.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).output().unwrap().status.success();
+    assert!(ok);
+}
+
+const SCH: &str = r#"(kicad_sch (version 20231120)
+  (lib_symbols (symbol "Device:R"))
+  (symbol (lib_id "Device:R") (property "Reference" "R1") (property "Value" "10k") (property "Footprint" "Resistor_SMD:R_0603"))
+  (symbol (lib_id "Device:R") (property "Reference" "R2") (property "Value" "10k") (property "Footprint" "Resistor_SMD:R_0603"))
+  (symbol (lib_id "Device:C") (property "Reference" "C1") (property "Value" "100n") (property "Footprint" ""))
+)"#;
+
+/// `rover` (KiCad + Rust, one uncommitted file) and `rover-nav` (a prefix
+/// clash with `rover`), plus `wing` with nothing special.
+fn home() -> tempfile::TempDir {
+    let h = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(h.path().join(".config/hud")).unwrap();
+    std::fs::write(h.path().join(".config/hud/config.toml"), "[projects]\nroots = [\"~\"]\n").unwrap();
+    for name in ["rover", "rover-nav", "wing"] {
+        let repo = h.path().join(name);
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/main.rs"), "").unwrap();
+        if name == "rover" {
+            std::fs::write(repo.join("board.kicad_sch"), SCH).unwrap();
+        }
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "x"]);
+    }
+    std::fs::write(h.path().join("rover/notes.txt"), "dirty").unwrap();
+    h
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hud"))
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", home)
+        .output()
+        .unwrap()
+}
+
+fn json(home: &Path, args: &[&str]) -> Value {
+    let out = run(home, args);
+    assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!(v["schema"], 1, "{v}");
+    assert_eq!(v["hud"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["mode"], "normal");
+    v
+}
+
+fn project<'a>(v: &'a Value, id: &str) -> &'a Value {
+    v["projects"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("no {id} in {v}"))
+}
+
+#[test]
+fn status_lists_projects_with_state() {
+    let h = home();
+    let v = json(h.path(), &["status", "--json"]);
+    let rover = project(&v, "rover");
+    assert_eq!(rover["root"], h.path().join("rover").display().to_string());
+    assert_eq!(rover["state"], "dirty");
+    assert_eq!(rover["dirty"], 1);
+    assert_eq!(rover["branch"], "main");
+    assert!(rover["tags"].as_array().unwrap().iter().any(|t| t == "pcb×1"), "{rover}");
+    assert_eq!(rover["repos"][0]["branch"], "main");
+    assert_eq!(project(&v, "wing")["state"], "clean");
+}
+
+#[test]
+fn files_are_grouped_by_tool_with_relative_paths() {
+    let h = home();
+    let v = json(h.path(), &["files", "rover", "--json"]);
+    assert_eq!(v["project"]["id"], "rover");
+    let groups = v["groups"].as_array().unwrap();
+    let kicad = groups.iter().find(|g| g["tool_id"] == "kicad").expect("kicad group");
+    assert_eq!(kicad["files"][0]["path"], "board.kicad_sch");
+    assert!(kicad["files"][0]["size"].as_u64().unwrap() > 0);
+    assert!(kicad["files"][0]["modified"].as_u64().is_some());
+    assert!(kicad["installed"].is_boolean());
+    let code = groups.iter().find(|g| g["tool_id"] == "code").expect("code group");
+    assert_eq!(code["files"][0]["path"], "src/main.rs");
+    assert_eq!(v["other"][0]["path"], "notes.txt");
+    assert_eq!(v["truncated"], false);
+}
+
+#[test]
+fn bom_is_read_from_the_schematic() {
+    let h = home();
+    let v = json(h.path(), &["bom", "rover", "--json"]);
+    assert_eq!(v["schematic"], "board.kicad_sch");
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["lines"][0]["value"], "10k");
+    assert_eq!(v["lines"][0]["quantity"], 2);
+    assert_eq!(v["lines"][0]["references"], serde_json::json!(["R1", "R2"]));
+    assert_eq!(v["unfootprinted"], serde_json::json!(["C1"]));
+    assert_eq!(v["ready"], false);
+}
+
+#[test]
+fn a_project_without_a_schematic_has_no_bom() {
+    let h = home();
+    let v = json(h.path(), &["bom", "wing", "--json"]);
+    assert_eq!(v["schematic"], Value::Null);
+    assert_eq!(v["lines"], serde_json::json!([]));
+}
+
+#[test]
+fn names_match_exactly_then_by_unique_prefix() {
+    let h = home();
+    // "rover" is exact even though "rover-nav" shares the prefix.
+    assert_eq!(json(h.path(), &["files", "rover", "--json"])["project"]["id"], "rover");
+    assert_eq!(json(h.path(), &["files", "rover-n", "--json"])["project"]["id"], "rover-nav");
+    assert_eq!(json(h.path(), &["files", "WI", "--json"])["project"]["id"], "wing");
+}
+
+#[test]
+fn ambiguous_and_unknown_names_exit_2_with_candidates() {
+    let h = home();
+    let out = run(h.path(), &["files", "ro", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("rover") && err.contains("rover-nav"), "{err}");
+    assert!(out.stdout.is_empty());
+    let out = run(h.path(), &["bom", "nope", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("wing"));
+    let out = run(h.path(), &["files", "--json"]);
+    assert_eq!(out.status.code(), Some(2), "a missing name is a usage error");
+}
+
+#[test]
+fn apps_lists_known_tools() {
+    let h = home();
+    let v = json(h.path(), &["apps", "--json"]);
+    let apps = v["apps"].as_array().unwrap();
+    assert!(!apps.is_empty());
+    for a in apps {
+        assert!(["running", "installed"].contains(&a["status"].as_str().unwrap()), "{a}");
+        assert!(a["id"].is_string() && a["name"].is_string());
+    }
+    assert!(v["known"].as_u64().unwrap() >= apps.len() as u64);
+}
+
+#[test]
+fn machines_reads_ssh_config() {
+    let h = home();
+    std::fs::create_dir_all(h.path().join(".ssh")).unwrap();
+    std::fs::write(h.path().join(".ssh/config"), "Host rig\n  HostName 127.0.0.1\n  Port 1\n").unwrap();
+    let v = json(h.path(), &["machines", "--json"]);
+    let rig = v["machines"].as_array().unwrap().iter().find(|m| m["name"] == "rig").expect("rig");
+    assert_eq!(rig["host"], "127.0.0.1");
+    assert_eq!(rig["port"], 1);
+    assert_eq!(rig["source"], "ssh");
+    assert_eq!(rig["online"], false);
+}
+
+#[test]
+fn actions_carry_id_danger_and_argv() {
+    let h = home();
+    let v = json(h.path(), &["actions", "--json"]);
+    let all = v["actions"].as_array().unwrap();
+    let ids: Vec<&str> = all.iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"projects.engage.wing"), "{ids:?}");
+    assert!(ids.iter().any(|i| i.starts_with("power.")), "{ids:?}");
+    let shut = all.iter().find(|a| a["id"].as_str().unwrap().starts_with("power.Shut down")).unwrap();
+    assert_eq!(shut["danger"], "DESTRUCTIVE");
+    assert!(shut["argv"].as_array().is_some_and(|a| !a.is_empty()));
+    assert_eq!(shut["target"], "local");
+
+    let v = json(h.path(), &["actions", "rover", "--json"]);
+    let ids: Vec<&str> = v["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"projects.engage.rover"), "{ids:?}");
+    assert!(!ids.iter().any(|i| i.contains("wing") || i.contains("rover-nav") || i.starts_with("power.")), "{ids:?}");
+}
+
+#[test]
+fn unknown_commands_are_refused_and_help_lists_them() {
+    let h = home();
+    let out = run(h.path(), &["frobnicate", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let help = String::from_utf8(run(h.path(), &["--help"]).stdout).unwrap();
+    for c in ["status", "files", "bom", "apps", "machines", "actions"] {
+        assert!(help.contains(&format!("hud {c}")), "{help}");
+    }
+}
+
+/// A stick on a machine it has never been unlocked on: the commands report
+/// observe mode, run no probes, write nothing to the host and log nothing.
+#[test]
+fn observe_mode_is_reported_and_writes_nothing() {
+    let h = home();
+    let stick = tempfile::tempdir().unwrap();
+    std::fs::write(stick.path().join("hud-portable.toml"), "version = 1\n").unwrap();
+    std::fs::create_dir_all(stick.path().join("hud-data/config")).unwrap();
+    std::fs::write(stick.path().join("hud-data/config/config.toml"), format!("[projects]\nroots = [\"{}\"]\n", h.path().display())).unwrap();
+    std::fs::write(
+        stick.path().join("hud-data/config/apps.yaml"),
+        "- id: probe\n  name: PROBE\n  detect: {always: true}\n  inspect:\n    - {label: echo, exec: [echo, hi]}\n",
+    )
+    .unwrap();
+    let before = listing(h.path());
+    let s = stick.path().to_str().unwrap();
+    for cmd in [&["status"][..], &["files", "rover"], &["bom", "rover"], &["apps", "probe"], &["machines"], &["actions"]] {
+        let mut args = vec!["--portable", s];
+        args.extend(cmd);
+        args.push("--json");
+        let out = run(h.path(), &args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["mode"], "observe", "{args:?}");
+        if cmd[0] == "apps" {
+            let probe = &v["apps"][0];
+            assert_eq!(probe["id"], "probe");
+            assert_eq!(probe["probes"][0]["note"], "paused in observe mode", "{v}");
+        }
+    }
+    assert_eq!(listing(h.path()), before, "a headless command wrote to the host");
+    assert!(!stick.path().join("hud-data/audit.log").exists());
+    assert!(!stick.path().join("hud-data/known-machines.json").exists());
+}
+
+#[test]
+fn an_apps_probe_runs_when_named() {
+    let h = home();
+    std::fs::write(
+        h.path().join(".config/hud/apps.yaml"),
+        "- id: probe\n  name: PROBE\n  detect: {always: true}\n  inspect:\n    - {label: echo, exec: [echo, hi]}\n",
+    )
+    .unwrap();
+    let v = json(h.path(), &["apps", "probe", "--json"]);
+    assert_eq!(v["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(v["apps"][0]["probes"][0]["rows"], serde_json::json!(["hi"]));
+    // Without a name no probe runs: a burst of CLIs is too slow for one call.
+    let v = json(h.path(), &["apps", "--json"]);
+    let probe = v["apps"].as_array().unwrap().iter().find(|a| a["id"] == "probe").unwrap();
+    assert!(probe.get("probes").is_none(), "{probe}");
+}
+
+/// Every path under `root` with its size and mtime, sorted.
+fn listing(root: &Path) -> String {
+    let mut out = vec![];
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            out.push(format!("{} {} {:?}", e.path().display(), m.len(), m.modified().ok()));
+            if m.is_dir() && e.file_name() != ".git" {
+                stack.push(e.path());
+            }
+        }
+    }
+    out.sort();
+    out.join("\n")
+}

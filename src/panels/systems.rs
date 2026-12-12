@@ -287,6 +287,18 @@ impl SystemsPanel {
     /// Runs on the scanner thread. `inspect` names the app whose probes to
     /// run: the one selected on screen.
     pub fn scan(&mut self, target: &Target, inspect: Option<&str>) {
+        self.refresh();
+        let pick = inspect
+            .and_then(|id| self.apps.iter().position(|a| a.id == id))
+            .or_else(|| self.visible().first().copied());
+        if let Some(i) = pick {
+            let specs = self.apps[i].inspectors.clone();
+            self.apps[i].results = specs.iter().map(|s| run_inspector(s, target)).collect();
+        }
+    }
+
+    /// Install and running state for every app, without running any probe.
+    pub fn refresh(&mut self) {
         if self.checked.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
             self.install_cache = self.apps.iter().map(|a| a.installed_path()).collect();
             self.checked = Some(Instant::now());
@@ -316,13 +328,6 @@ impl SystemsPanel {
                     break;
                 }
             }
-        }
-        let pick = inspect
-            .and_then(|id| self.apps.iter().position(|a| a.id == id))
-            .or_else(|| self.visible().first().copied());
-        if let Some(i) = pick {
-            let specs = self.apps[i].inspectors.clone();
-            self.apps[i].results = specs.iter().map(|s| run_inspector(s, target)).collect();
         }
     }
 

@@ -151,6 +151,34 @@ struct Areas {
     pane: Rect,
 }
 
+/// Power commands for every target that can take them: this machine, and
+/// remote hosts once they have answered a probe.
+pub fn power_commands(targets: &BTreeMap<String, Target>) -> Vec<Command> {
+    let ops = [
+        (PowerOp::Lock, "Lock screen", "reversible"),
+        (PowerOp::Sleep, "Sleep", "reversible"),
+        (PowerOp::Logout, "Log out", "closes your session"),
+        (PowerOp::Restart, "Restart", "unsaved work may be lost"),
+        (PowerOp::Shutdown, "Shut down", "unsaved work may be lost"),
+    ];
+    let mut out = vec![];
+    for (key, target) in targets {
+        if !target.online && !target.host.is_local() {
+            continue;
+        }
+        for (op, label, note) in ops {
+            out.push(Command {
+                id: format!("power.{label}.{key}"),
+                title: format!("{label} — {}", target.label()),
+                subtitle: note.into(),
+                action: power_action(op, key, target),
+                tags: vec!["power".into(), key.clone()],
+            });
+        }
+    }
+    out
+}
+
 impl App {
     pub fn new(cfg: Config) -> App {
         let (tx, rx) = channel();
@@ -386,27 +414,7 @@ impl App {
     pub fn all_commands(&self) -> Vec<Command> {
         let mut out = self.projects.commands();
         out.extend(self.systems.commands());
-        let ops = [
-            (PowerOp::Lock, "Lock screen", "reversible"),
-            (PowerOp::Sleep, "Sleep", "reversible"),
-            (PowerOp::Logout, "Log out", "closes your session"),
-            (PowerOp::Restart, "Restart", "unsaved work may be lost"),
-            (PowerOp::Shutdown, "Shut down", "unsaved work may be lost"),
-        ];
-        for (key, target) in &self.targets {
-            if !target.online && !target.host.is_local() {
-                continue;
-            }
-            for (op, label, note) in ops {
-                out.push(Command {
-                    id: format!("power.{label}.{key}"),
-                    title: format!("{label} — {}", target.label()),
-                    subtitle: note.into(),
-                    action: power_action(op, key, target),
-                    tags: vec!["power".into(), key.clone()],
-                });
-            }
-        }
+        out.extend(power_commands(&self.targets));
         out
     }
 
@@ -846,7 +854,7 @@ impl App {
 
     /// One palette entry per command id: a user app that shares an id with
     /// a catalogue entry must not show twice.
-    fn unique(mut cmds: Vec<Command>) -> Vec<Command> {
+    pub(crate) fn unique(mut cmds: Vec<Command>) -> Vec<Command> {
         let mut seen = std::collections::HashSet::new();
         cmds.retain(|c| seen.insert(c.id.clone()));
         cmds

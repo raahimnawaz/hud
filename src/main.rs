@@ -1,5 +1,6 @@
 mod app;
 mod core;
+mod headless;
 mod kicad;
 mod panels;
 mod ui;
@@ -20,6 +21,19 @@ use crate::core::{manifest, portable};
 const HELP: &str = "hud — a systems console
 
 usage: hud [OPTIONS]
+       hud COMMAND [PROJECT] --json
+
+commands (print JSON once and exit, for scripts and agents):
+  hud status --json             projects, branches, dirty state, checkouts
+  hud files PROJECT --json      a project's files grouped by the tool that opens them
+  hud bom PROJECT --json        the KiCad bill of materials
+  hud apps [APP] --json         installed and running tools; naming one runs its probes
+  hud machines --json           your machines and whether they answer
+  hud actions [PROJECT] --json  the actions hud offers, with id, danger and argv
+
+  PROJECT is an exact id or name, or a unique prefix.
+
+options:
 
   --portable DIR    run from a stick: every file hud writes goes to DIR/hud-data
   --make-stick DIR  copy this hud onto a stick at DIR, with launchers and hashes
@@ -68,6 +82,11 @@ fn main() {
     }
 
     let mut cfg = Config::load();
+
+    let words = headless::positionals(&args);
+    if !words.is_empty() {
+        std::process::exit(headless::run(&words, &cfg));
+    }
 
     // Render one frame as text once the scanners report, for tests and docs.
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {

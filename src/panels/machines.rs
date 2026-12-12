@@ -115,6 +115,21 @@ pub fn discover(cfg: &Config) -> Vec<Machine> {
     out
 }
 
+/// Fill in `online` for every machine not already known. In parallel: one
+/// slow host must not hold up the rest.
+pub fn probe_all(ms: &mut [Machine]) {
+    let handles: Vec<_> = ms
+        .iter()
+        .map(|m| {
+            let (h, p, known) = (m.host.clone(), m.port, m.online);
+            std::thread::spawn(move || known.unwrap_or_else(|| reachable(&h, p)))
+        })
+        .collect();
+    for (m, h) in ms.iter_mut().zip(handles) {
+        m.online = Some(h.join().unwrap_or(false));
+    }
+}
+
 pub fn spawn_watcher<M: Send + 'static>(cfg: Config, tx: Sender<M>, wrap: fn(Vec<Machine>) -> M) {
     std::thread::spawn(move || loop {
         if !crate::app::visible() {
@@ -122,17 +137,7 @@ pub fn spawn_watcher<M: Send + 'static>(cfg: Config, tx: Sender<M>, wrap: fn(Vec
             continue;
         }
         let mut ms = discover(&cfg);
-        // Probe in parallel: one slow host must not hold up the rest.
-        let handles: Vec<_> = ms
-            .iter()
-            .map(|m| {
-                let (h, p, known) = (m.host.clone(), m.port, m.online);
-                std::thread::spawn(move || known.unwrap_or_else(|| reachable(&h, p)))
-            })
-            .collect();
-        for (m, h) in ms.iter_mut().zip(handles) {
-            m.online = Some(h.join().unwrap_or(false));
-        }
+        probe_all(&mut ms);
         if tx.send(wrap(ms)).is_err() {
             return;
         }
