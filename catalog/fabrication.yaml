@@ -2,6 +2,7 @@
 
 - id: prusaslicer
   name: PRUSASLICER
+  files: [3mf, stl]
   glyph: "▲"
   platforms:
     macos:
@@ -33,6 +34,7 @@
 
 - id: cura
   name: CURA
+  files: [gcode]
   glyph: "◬"
   platforms:
     macos:
@@ -54,6 +56,7 @@
 
 - id: lightburn
   name: LIGHTBURN
+  files: [lbrn, lbrn2]
   glyph: "✷"
   platforms:
     macos:

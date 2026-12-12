@@ -2,6 +2,7 @@
 
 - id: jupyter
   name: JUPYTER
+  files: [ipynb]
   glyph: "◔"
   detect: { which: jupyter }
   launch: { exec: [jupyter, lab] }
@@ -32,6 +33,7 @@
 
 - id: netron
   name: NETRON
+  files: [onnx, tflite]
   glyph: "⌘"
   platforms:
     macos:

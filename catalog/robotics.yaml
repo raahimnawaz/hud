@@ -7,6 +7,7 @@
 
 - id: webots
   name: WEBOTS
+  files: [wbt, proto]
   glyph: "◈"
   platforms:
     macos:
@@ -28,6 +29,7 @@
 
 - id: gazebo
   name: GAZEBO
+  files: [sdf, world]
   glyph: "◉"
   detect: { which: gz }
   launch: { exec: [gz, sim] }
@@ -38,6 +40,7 @@
 
 - id: isaacsim
   name: ISAAC SIM
+  files: [usd, usda]
   glyph: "✦"
   platforms:
     linux:
@@ -48,6 +51,7 @@
 
 - id: coppeliasim
   name: COPPELIASIM
+  files: [ttt]
   glyph: "⊙"
   platforms:
     macos:
@@ -65,6 +69,7 @@
 
 - id: ros2
   name: ROS 2
+  files: [bag]
   glyph: "⎈"
   detect: { which: ros2 }
   launch: { exec: [ros2] }
@@ -78,12 +83,14 @@
 
 - id: rviz2
   name: RVIZ2
+  files: [rviz]
   glyph: "⌗"
   detect: { which: rviz2 }
   launch: { exec: [rviz2] }
 
 - id: foxglove
   name: FOXGLOVE
+  files: [mcap]
   glyph: "◧"
   platforms:
     macos:

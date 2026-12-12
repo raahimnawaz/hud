@@ -5,6 +5,7 @@
 
 - id: wireshark
   name: WIRESHARK
+  files: [pcap, pcapng]
   glyph: "◭"
   platforms:
     macos:

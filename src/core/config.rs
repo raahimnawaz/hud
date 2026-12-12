@@ -67,7 +67,7 @@ fn expand(p: &str) -> PathBuf {
     }
 }
 
-fn yaml_list(text: &str) -> Vec<Yaml> {
+pub(crate) fn yaml_list(text: &str) -> Vec<Yaml> {
     match serde_yaml::from_str::<Yaml>(text) {
         Ok(Yaml::Sequence(items)) => items,
         _ => vec![],
@@ -121,14 +121,21 @@ impl Config {
                 cfg.apps.extend(yaml_list(text));
             }
         }
-        // A user entry with the same id as a catalogue entry wins.
         let user_apps = yaml_list(&std::fs::read_to_string(dir.join("apps.yaml")).unwrap_or_default());
-        let user_ids: Vec<String> = user_apps.iter().filter_map(|a| a.get("id")?.as_str().map(String::from)).collect();
-        cfg.apps.retain(|a| a.get("id").and_then(|v| v.as_str()).map_or(true, |id| !user_ids.iter().any(|u| u == id)));
-        cfg.apps.extend(user_apps);
+        cfg.apps = merge_apps(std::mem::take(&mut cfg.apps), user_apps);
         cfg.projects = yaml_list(&std::fs::read_to_string(dir.join("projects.yaml")).unwrap_or_default());
         cfg
     }
+}
+
+/// User entries come first, and replace catalogue entries with the same id.
+/// Order matters: the first entry to list a file type owns it.
+fn merge_apps(catalogue: Vec<Yaml>, user: Vec<Yaml>) -> Vec<Yaml> {
+    let id = |a: &Yaml| a.get("id").and_then(|v| v.as_str()).map(String::from);
+    let user_ids: Vec<String> = user.iter().filter_map(id).collect();
+    let mut out = user;
+    out.extend(catalogue.into_iter().filter(|a| id(a).is_none_or(|i| !user_ids.contains(&i))));
+    out
 }
 
 pub fn expand_path(p: &str) -> PathBuf {
@@ -138,6 +145,14 @@ pub fn expand_path(p: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_apps_come_first_and_replace_same_ids() {
+        let merged = merge_apps(yaml_list("- {id: kicad}\n- {id: freecad}"), yaml_list("- {id: mine}\n- {id: kicad, name: MY}"));
+        let ids: Vec<&str> = merged.iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["mine", "kicad", "freecad"]);
+        assert_eq!(merged[1]["name"].as_str(), Some("MY"));
+    }
 
     #[test]
     fn shipped_catalogue_parses() {

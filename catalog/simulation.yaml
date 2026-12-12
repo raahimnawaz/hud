@@ -5,6 +5,7 @@
 
 - id: ansys
   name: ANSYS
+  files: [wbpj]
   glyph: "⏢"
   platforms:
     windows:
@@ -14,6 +15,7 @@
 
 - id: comsol
   name: COMSOL
+  files: [mph]
   glyph: "⌼"
   platforms:
     macos:
@@ -25,6 +27,7 @@
 
 - id: abaqus
   name: ABAQUS
+  files: [cae, inp]
   glyph: "▩"
   detect: { which: abaqus }
   inspect:
@@ -39,6 +42,7 @@
 
 - id: paraview
   name: PARAVIEW
+  files: [vtk, vtu, pvsm]
   glyph: "◲"
   platforms:
     macos:
@@ -57,6 +61,7 @@
 
 - id: gmsh
   name: GMSH
+  files: [geo, msh]
   glyph: "⌗"
   detect: { which: gmsh }
   launch: { exec: [gmsh] }
@@ -65,5 +70,6 @@
 
 - id: starccm
   name: STAR-CCM+
+  files: [sim]
   glyph: "✧"
   detect: { which: starccm+ }

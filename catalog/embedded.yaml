@@ -2,6 +2,7 @@
 
 - id: arduino
   name: ARDUINO IDE
+  files: [ino]
   glyph: "∞"
   platforms:
     macos:
@@ -31,6 +32,7 @@
 
 - id: stm32cubeide
   name: STM32CUBEIDE
+  files: [ioc]
   glyph: "▣"
   platforms:
     macos:

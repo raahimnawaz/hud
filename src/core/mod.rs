@@ -2,6 +2,7 @@ pub mod action;
 pub mod audit;
 pub mod catalog;
 pub mod config;
+pub mod filetypes;
 pub mod host;
 pub mod manifest;
 pub mod platform;

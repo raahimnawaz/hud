@@ -2,6 +2,7 @@
 
 - id: kicad
   name: KICAD
+  files: [kicad_pro, kicad_sch, kicad_pcb, kicad_sym, kicad_mod]
   glyph: "⏦"
   platforms:
     macos:
@@ -22,6 +23,7 @@
 
 - id: altium
   name: ALTIUM
+  files: [SchDoc, PcbDoc, PrjPcb]
   glyph: "⊞"
   platforms:
     windows:
@@ -29,6 +31,7 @@
 
 - id: ltspice
   name: LTSPICE
+  files: [asc]
   glyph: "∿"
   platforms:
     macos:
@@ -39,6 +42,7 @@
 
 - id: ngspice
   name: NGSPICE
+  files: [cir, spice]
   glyph: "∼"
   detect: { which: ngspice }
   launch: { exec: [ngspice] }
@@ -47,6 +51,7 @@
 
 - id: saleae
   name: SALEAE LOGIC
+  files: [sal]
   glyph: "⌸"
   platforms:
     macos:
