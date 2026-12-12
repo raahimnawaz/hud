@@ -13,6 +13,7 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use crate::core::action::{Action, Command, Danger};
 use crate::core::host::{shell_quote, Host};
+use crate::core::portable;
 use crate::core::runner;
 use crate::core::session::{self, Job, Kind, Session};
 use crate::core::target::Target;
@@ -27,6 +28,9 @@ pub fn scan(hosts: Vec<(String, Host)>, capture: bool) -> (Vec<Session>, Vec<(St
     let handles: Vec<_> = hosts
         .into_iter()
         .filter(|(_, h)| !(h.is_local() && local_runner))
+        // Listing with no server makes tmux's socket folder: on a machine
+        // hud only observes, look only if tmux already made it.
+        .filter(|(_, h)| !(h.is_local() && portable::observing() && !session::local_socket().is_some_and(|s| std::path::Path::new(&s).parent().is_some_and(|d| d.is_dir()))))
         .map(|(key, host)| std::thread::spawn(move || (key.clone(), session::list(&host, &key, capture))))
         .collect();
     let (mut ok, mut errs) = (runner::list(capture), vec![]);

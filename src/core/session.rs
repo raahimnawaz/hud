@@ -176,14 +176,24 @@ pub fn start_argv(project: &str, job: &Job, dir: Option<&str>) -> Vec<String> {
         v.extend([";".into(), "set-option".into(), "-t".into(), p.clone(), k.into(), literal(val)]);
     }
     v.extend([";".into(), "respawn-pane".into(), "-k".into(), "-t".into(), p, "--".into()]);
+    // tmux falls back to $HOME when -c names a missing folder, and would
+    // run the job there: the job's shell changes folder itself, or fails.
+    if let Some(d) = dir {
+        v.extend(["sh", "-c", r#"cd -- "$1" || exit 1; shift; exec "$@""#, "hud-job"].map(String::from));
+        v.push(literal(d));
+    }
     v.extend(job.run.iter().map(|a| literal(a)));
     v
 }
 
 /// Start again over a finished job's session, which still holds its name.
 /// If the session is gone, kill-session fails and tmux runs nothing more.
+/// Start again over a finished job. The list it was offered from can be
+/// stale, so the session is cleared only if its job is still over: a
+/// running one makes new-session fail ("duplicate session") and is left
+/// alone.
 pub fn restart_of(start: &[String], name: &str) -> Vec<String> {
-    let mut v: Vec<String> = vec!["tmux".into(), "kill-session".into(), "-t".into(), format!("={name}"), ";".into()];
+    let mut v: Vec<String> = vec!["tmux".into(), "if-shell".into(), "-F".into(), "-t".into(), pane(name), "#{pane_dead}".into(), format!("kill-session -t ={name}"), ";".into()];
     v.extend(start.iter().skip(1).cloned());
     v
 }
@@ -293,7 +303,7 @@ pub fn attach_argv(name: &str, here: bool) -> Vec<String> {
 }
 
 /// The tmux server a local `tmux` call reaches when not the default.
-fn local_socket() -> Option<String> {
+pub fn local_socket() -> Option<String> {
     if let Some(t) = std::env::var_os("TMUX") {
         return t.to_string_lossy().split(',').next().filter(|s| !s.is_empty()).map(String::from);
     }
@@ -343,6 +353,65 @@ mod tests {
         assert_eq!(p(&["250% faster"]), None);
     }
 
+    /// Real tmux on a private socket, killed on drop; None where tmux is
+    /// missing.
+    struct Tmux {
+        bin: String,
+        dir: tempfile::TempDir,
+    }
+
+    impl Tmux {
+        fn new() -> Option<Tmux> {
+            Some(Tmux { bin: crate::panels::systems::which("tmux")?, dir: tempfile::Builder::new().prefix("hu").tempdir_in("/tmp").unwrap() })
+        }
+        fn run(&self, argv: &[String]) -> std::process::Output {
+            std::process::Command::new(&self.bin).args(&argv[1..]).env_remove("TMUX").env("TMUX_TMPDIR", self.dir.path()).output().unwrap()
+        }
+    }
+
+    impl Drop for Tmux {
+        fn drop(&mut self) {
+            self.run(&["tmux".into(), "kill-server".into()]);
+        }
+    }
+
+    fn pane_pid(t: &Tmux, name: &str) -> String {
+        let o = t.run(&["tmux", "display-message", "-p", "-t", &pane(name), "#{pane_pid}"].map(String::from));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_restart_never_kills_a_running_job() {
+        let Some(t) = Tmux::new() else { return };
+        let run = |a: &[String]| t.run(a);
+        let job = Job { name: "j".into(), run: vec!["sleep".into(), "30".into()], target: None, dir: None };
+        let start = start_argv("p", &job, None);
+        let name = session_name("p", "j");
+        assert!(run(&start).status.success());
+        let pid = pane_pid(&t, &name);
+        // A Restart offered from a list made while the job was finished.
+        run(&restart_of(&start, &name));
+        assert_eq!(pane_pid(&t, &name), pid, "the running job was replaced");
+    }
+
+    #[test]
+    fn a_restart_replaces_a_finished_job() {
+        let Some(t) = Tmux::new() else { return };
+        let run = |a: &[String]| t.run(a);
+        let job = Job { name: "j".into(), run: vec!["true".into()], target: None, dir: None };
+        let start = start_argv("p", &job, None);
+        let name = session_name("p", "j");
+        assert!(run(&start).status.success());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let old = String::from_utf8_lossy(&run(&["tmux", "display-message", "-p", "-t", &pane(&name), "#{pane_dead}"].map(String::from)).stdout).trim().to_string();
+        assert_eq!(old, "1");
+        let job2 = Job { run: vec!["sleep".into(), "30".into()], ..job };
+        let o = run(&restart_of(&start_argv("p", &job2, None), &name));
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let dead = String::from_utf8_lossy(&run(&["tmux", "display-message", "-p", "-t", &pane(&name), "#{pane_dead}"].map(String::from)).stdout).trim().to_string();
+        assert_eq!(dead, "0");
+    }
+
     #[test]
     fn names_are_what_tmux_keeps_and_never_collide() {
         let n = session_name("rover-nav", "build");
@@ -369,11 +438,11 @@ mod tests {
     }
 
     #[test]
-    fn restarting_clears_the_finished_session_first() {
+    fn restarting_clears_the_session_only_if_its_job_is_over() {
         let n = session_name("demo", "build");
         let v = restart_of(&start_argv("demo", &job(&["make"]), None), &n);
-        assert_eq!(&v[..5], &["tmux".to_string(), "kill-session".into(), "-t".into(), format!("={n}"), ";".into()]);
-        assert_eq!(v[5], "new-session");
+        assert_eq!(&v[..8], &["tmux".to_string(), "if-shell".into(), "-F".into(), "-t".into(), format!("={n}:"), "#{pane_dead}".into(), format!("kill-session -t ={n}"), ";".into()]);
+        assert_eq!(v[8], "new-session");
     }
 
     #[test]
@@ -388,7 +457,11 @@ mod tests {
         let v = start_argv("demo", &job(&["sh", "-c", "make;"]), Some("/w"));
         let at = v.iter().position(|a| a == "respawn-pane").unwrap();
         let n = session_name("demo", "build");
-        assert_eq!(&v[at..], &["respawn-pane".to_string(), "-k".into(), "-t".into(), format!("={n}:"), "--".into(), "sh".into(), "-c".into(), "make\\;".into()]);
+        // The folder is changed into by the job's own shell, which fails
+        // rather than run elsewhere; tmux's -c is only a start.
+        assert_eq!(&v[at..at + 5], &["respawn-pane".to_string(), "-k".into(), "-t".into(), format!("={n}:"), "--".into()]);
+        assert_eq!(&v[at + 5..at + 9], &["sh", "-c", r#"cd -- "$1" || exit 1; shift; exec "$@""#, "hud-job"]);
+        assert_eq!(&v[at + 9..], &["/w".to_string(), "sh".into(), "-c".into(), "make\\;".into()]);
         assert_eq!(&v[..7], &["tmux".to_string(), "new-session".into(), "-d".into(), "-s".into(), n.clone(), "-c".into(), "/w".into()]);
         assert!(v.windows(2).any(|w| w == ["remain-on-exit", "on"]));
         assert!(v.windows(2).any(|w| w == ["@hud_project", "demo"]));

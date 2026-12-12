@@ -99,6 +99,12 @@ Projects in `projects.yaml` can name jobs:
     - {name: sim, run: [./sim.sh], target: workstation, dir: ~/rover}
 ```
 
+`run` is a list of arguments, not a shell line: for pipes or `&&`, write
+`[sh, -c, "..."]`, or `[bash, -lc, "source ... && colcon build"]` for a
+remote job that needs a login environment (remote jobs get the tmux
+server's environment, not your login shell's). A `dir` that does not exist
+fails the job instead of running it somewhere else.
+
 **Start build · rover** in the palette runs the job in a tmux session on its
 target (this machine, or a host from `config.toml`), so it keeps running
 after hud quits. Press `4` for the JOBS tab: every job hud started, here and

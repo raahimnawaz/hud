@@ -51,7 +51,7 @@ impl Rig {
         std::fs::write(
             d.join("h/.config/hud/projects.yaml"),
             format!(
-                "- id: demo\n  root: {}\n  jobs:\n    - {{name: build, run: [sh, -c, 'echo started in $PWD; sleep 30']}}\n    - {{name: quick, run: [sh, -c, 'echo all done; exit 3']}}\n    - {{name: copy, run: [sh, -c, 'echo copied 3/10; sleep 30']}}\n",
+                "- id: demo\n  root: {}\n  jobs:\n    - {{name: build, run: [sh, -c, 'echo started in $PWD; sleep 30']}}\n    - {{name: quick, run: [sh, -c, 'echo all done; exit 3']}}\n    - {{name: copy, run: [sh, -c, 'echo copied 3/10; sleep 30']}}\n    - {{name: lost, run: [sh, -c, 'echo ran in $PWD'], dir: /nonexistent/hud-dir}}\n    - {{name: leak, run: [sh, -c, 'echo reading /private/outside/secret.txt; sleep 30']}}\n",
                 d.join("demo").display()
             ),
         )
@@ -106,7 +106,8 @@ impl Drop for Rig {
     fn drop(&mut self) {
         let _ = self.cmd("tmux").env("PATH", std::env::var("PATH").unwrap()).arg("kill-server").output();
         // Jobs the runner started: stop their process groups.
-        for pid in std::fs::read_dir(self.home().join(".local/state/hud/jobs")).into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("pid")).ok()) {
+        // Only those still going: a finished job's pid may be someone else's now.
+        for pid in std::fs::read_dir(self.home().join(".local/state/hud/jobs")).into_iter().flatten().flatten().filter(|e| !e.path().join("exit").exists()).filter_map(|e| std::fs::read_to_string(e.path().join("pid")).ok()) {
             let _ = Command::new("kill").arg("--").arg(format!("-{}", pid.trim())).output();
         }
     }
@@ -357,4 +358,23 @@ fn two_starts_at_once_leave_one_job() {
     std::thread::sleep(Duration::from_millis(300));
     let s = rig.session("race").unwrap_or_else(|| panic!("{:?}", rig.sessions()));
     assert_eq!(s["running"], true, "{s}");
+}
+
+#[test]
+fn a_job_whose_folder_is_missing_fails_instead_of_running_at_home() {
+    let Some(rig) = Rig::new() else { return };
+    rig.keys(":start lost\\n");
+    rig.wait_for("lost to end", |r| r.session("lost").is_some_and(|s| s["running"] == false));
+    let s = rig.session("lost").unwrap();
+    assert_ne!(s["exit"], 0, "{s}");
+    assert!(!out(&s).contains("ran in"), "it ran somewhere else: {s}");
+}
+
+#[test]
+fn sessions_json_shows_no_paths_outside_the_projects() {
+    let Some(rig) = Rig::new() else { return };
+    rig.keys(":start leak\\n");
+    rig.wait_for("leak to print", |r| r.session("leak").is_some_and(|s| out(&s).contains("reading")));
+    let raw = String::from_utf8(rig.cmd(env!("CARGO_BIN_EXE_hud")).args(["sessions", "--json"]).output().unwrap().stdout).unwrap();
+    assert!(!raw.contains("/private/outside"), "{raw}");
 }

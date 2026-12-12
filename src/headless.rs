@@ -452,13 +452,17 @@ fn sessions(cfg: &Config) -> Value {
         hosts.extend(cfg.hosts.iter().map(|h| (h.alias.clone(), crate::core::host::Host::Ssh { alias: h.alias.clone(), allow_power: false })));
     }
     let (found, errors) = crate::panels::jobs::scan(hosts, true);
+    // Job output and tmux's errors can name any path: keep only the projects'.
+    let projects = discover(cfg);
+    let roots: Vec<&Path> = projects.iter().map(|p| p.root.as_path()).collect();
     json!({
         "sessions": found.iter().map(|s| json!({
             "target": s.target, "name": s.name, "project": s.project, "job": s.job,
-            "created": s.created, "attached": s.attached, "running": s.running, "exit": s.exit, "output": s.output,
+            "created": s.created, "attached": s.attached, "running": s.running, "exit": s.exit,
+            "output": s.output.iter().map(|l| redact_paths(l, &roots)).collect::<Vec<_>>(),
             "kind": s.kind.id(), "progress": crate::core::session::progress(&s.output),
         })).collect::<Vec<_>>(),
-        "errors": errors.iter().map(|(t, e)| json!({ "target": t, "error": e })).collect::<Vec<_>>(),
+        "errors": errors.iter().map(|(t, e)| json!({ "target": t, "error": redact_paths(e, &roots) })).collect::<Vec<_>>(),
     })
 }
 

@@ -197,7 +197,7 @@ impl Server<'_> {
         let here = target.label();
         // Probe a host only when the id names one of its power actions.
         // A remote job's attach, detach and stop: jobs.<verb>.<alias>.<name>.
-        let job_host = id.strip_prefix("jobs.").and_then(|r| r.split_once('.')).and_then(|(_, r)| r.split_once('.')).map(|(alias, _)| alias.to_string());
+        let job_host = job_host(&id);
         let remote = match self.cfg.hosts.iter().find(|h| (id.starts_with("power.") && id.ends_with(&format!(".{}", h.alias))) || job_host.as_deref() == Some(h.alias.as_str())) {
             Some(h) => Remote::Only(&h.alias),
             None => Remote::None,
@@ -282,6 +282,13 @@ fn tool_error(message: String) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
 }
 
+/// The host in a remote job's id, jobs.<verb>.<alias>.<session>. Session
+/// names have no dots; an alias may.
+fn job_host(id: &str) -> Option<String> {
+    let rest = id.strip_prefix("jobs.")?.split_once('.')?.1;
+    rest.rsplit_once('.').map(|(alias, _)| alias.to_string())
+}
+
 fn trim_paths(v: &mut Value, roots: &[&Path]) {
     match v {
         Value::String(s) => *s = redact_paths(s, roots),
@@ -337,4 +344,14 @@ pub fn serve(cfg: &Config) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod job_host_tests {
+    #[test]
+    fn a_job_id_names_its_host_even_with_dots_in_the_alias() {
+        assert_eq!(super::job_host("jobs.stop.pi.lan.hud-demo-build-1a2b").as_deref(), Some("pi.lan"));
+        assert_eq!(super::job_host("jobs.attach.box.hud-x-y-0000").as_deref(), Some("box"));
+        assert_eq!(super::job_host("jobs.start.hud-x-y-0000"), None);
+    }
 }

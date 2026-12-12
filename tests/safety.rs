@@ -125,3 +125,29 @@ fn a_tampered_stick_refuses_to_start() {
     assert_eq!(bad.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("does not match"));
 }
+
+#[test]
+fn observe_mode_does_not_make_tmux_folders() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        return;
+    }
+    let r = rig();
+    let tmp = r.home.parent().unwrap().join("tmuxtmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    for args in [vec!["--snapshot", "140x45"], vec!["sessions", "--json"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hud"))
+            .arg("--portable")
+            .arg(&r.stick)
+            .args(&args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", &r.home)
+            .env("TERM", "xterm-256color")
+            .env("TMUX_TMPDIR", &tmp)
+            .current_dir(&r.stick)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert_eq!(files(&tmp), Vec::<String>::new(), "observe mode wrote tmux's folder");
+}
