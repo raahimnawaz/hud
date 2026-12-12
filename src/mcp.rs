@@ -196,7 +196,9 @@ impl Server<'_> {
         let mut target = Target::local();
         let here = target.label();
         // Probe a host only when the id names one of its power actions.
-        let remote = match self.cfg.hosts.iter().find(|h| id.starts_with("power.") && id.ends_with(&format!(".{}", h.alias))) {
+        // A remote job's attach, detach and stop: jobs.<verb>.<alias>.<name>.
+        let job_host = id.strip_prefix("jobs.").and_then(|r| r.split_once('.')).and_then(|(_, r)| r.split_once('.')).map(|(alias, _)| alias.to_string());
+        let remote = match self.cfg.hosts.iter().find(|h| (id.starts_with("power.") && id.ends_with(&format!(".{}", h.alias))) || job_host.as_deref() == Some(h.alias.as_str())) {
             Some(h) => Remote::Only(&h.alias),
             None => Remote::None,
         };

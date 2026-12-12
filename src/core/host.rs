@@ -219,7 +219,8 @@ pub fn run_local(argv: &[String], timeout: Duration) -> Completed {
 }
 
 pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+    // A word starting with '=' is zsh's "path of this command" expansion.
+    if !s.is_empty() && !s.starts_with('=') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
         return s.to_string();
     }
     format!("'{}'", s.replace('\'', "'\"'\"'"))
@@ -235,6 +236,16 @@ mod tests {
         let w = h.wrap(&["echo".into(), "a b".into(), "it's".into()]);
         assert_eq!(w.last().unwrap(), "echo 'a b' 'it'\"'\"'s'");
         assert_eq!(w[w.len() - 3], "rig");
+    }
+
+    #[test]
+    fn a_leading_equals_is_quoted_for_zsh() {
+        assert_eq!(shell_quote("=hud-demo-build:"), "'=hud-demo-build:'");
+        assert_eq!(shell_quote("BatchMode=yes"), "BatchMode=yes");
+        let out = std::process::Command::new("zsh").arg("-c").arg(format!("printf %s {}", shell_quote("=nosuchcommand"))).output();
+        if let Ok(o) = out {
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "=nosuchcommand", "{}", String::from_utf8_lossy(&o.stderr));
+        }
     }
 
     #[test]

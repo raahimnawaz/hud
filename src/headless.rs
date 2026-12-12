@@ -21,7 +21,7 @@ use crate::panels::machines;
 use crate::panels::projects::{discover, scan, Project, ProjectsPanel, RepoState};
 use crate::panels::systems::{run_inspector, Status, SystemsPanel};
 
-pub const COMMANDS: [&str; 7] = ["status", "files", "bom", "apps", "machines", "actions", "mcp"];
+pub const COMMANDS: [&str; 8] = ["status", "files", "bom", "apps", "machines", "sessions", "actions", "mcp"];
 
 /// Flags whose next argument is their value, not a command word.
 const VALUED: [&str; 7] = ["--portable", "--snapshot", "--keys", "--theme", "--svg", "--wait", "--make-stick"];
@@ -63,6 +63,7 @@ pub fn document(cmd: &str, name: Option<&str>, cfg: &Config) -> Result<Value, St
         ("status", Some(other)) => return Err(format!("'{other}' is not a status filter; use: hud status [dirty] --json")),
         ("apps", n) => apps(cfg, n)?,
         ("machines", _) => machines(cfg),
+        ("sessions", _) => sessions(cfg),
         ("actions", None) => actions(cfg, None),
         (cmd @ ("files" | "bom" | "actions"), Some(n)) => {
             let projects = discover(cfg);
@@ -436,7 +437,28 @@ pub fn offered(cfg: &Config, remote: Remote) -> Vec<Command> {
         targets.insert(alias.clone(), Target { host: crate::core::host::Host::Ssh { alias, allow_power }, platform, online: true, detail: String::new() });
     }
     out.extend(power_commands(&targets));
+    let hosts: Vec<(String, crate::core::host::Host)> = targets.iter().map(|(k, t)| (k.clone(), t.host.clone())).collect();
+    let found = crate::panels::jobs::scan(hosts, false).0;
+    out.extend(crate::panels::jobs::session_commands(&found, &targets));
+    crate::panels::jobs::restart_finished(&mut out, &found);
     out
+}
+
+/// hud's tmux sessions here and on each configured host. Observe mode
+/// lists this machine only: reaching a host writes ssh state.
+fn sessions(cfg: &Config) -> Value {
+    let mut hosts = vec![("local".to_string(), crate::core::host::Host::Local)];
+    if !portable::observing() {
+        hosts.extend(cfg.hosts.iter().map(|h| (h.alias.clone(), crate::core::host::Host::Ssh { alias: h.alias.clone(), allow_power: false })));
+    }
+    let (found, errors) = crate::panels::jobs::scan(hosts, true);
+    json!({
+        "sessions": found.iter().map(|s| json!({
+            "target": s.target, "name": s.name, "project": s.project, "job": s.job,
+            "created": s.created, "attached": s.attached, "running": s.running, "exit": s.exit, "output": s.output,
+        })).collect::<Vec<_>>(),
+        "errors": errors.iter().map(|(t, e)| json!({ "target": t, "error": e })).collect::<Vec<_>>(),
+    })
 }
 
 fn actions(cfg: &Config, project: Option<&Project>) -> Value {

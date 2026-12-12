@@ -7,3 +7,4 @@ pub mod term;
 pub mod vitals;
 pub mod machines;
 pub mod bytool;
+pub mod jobs;

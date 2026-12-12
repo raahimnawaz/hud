@@ -6,6 +6,7 @@ pub mod filetypes;
 pub mod host;
 pub mod manifest;
 pub mod platform;
+pub mod session;
 pub mod portable;
 pub mod target;
 pub mod stick;

@@ -74,6 +74,8 @@ pub struct Project {
     pub files: ProjectFiles,
     /// The last few commits on the root repo: subject and age.
     pub commits: Vec<(String, Option<u64>)>,
+    /// From projects.yaml: commands hud runs as tmux sessions.
+    pub jobs: Vec<crate::core::session::Job>,
 }
 
 impl Project {
@@ -271,6 +273,7 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
                 branches: vec![],
                 files: ProjectFiles::default(),
                 commits: vec![],
+                jobs: vec![],
             }
         })
         .collect();
@@ -295,6 +298,7 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
             branches: vec![],
             files: ProjectFiles::default(),
             commits: vec![],
+            jobs: crate::core::session::jobs_from_yaml(raw),
         };
         found.retain(|f| f.id != p.id);
         found.push(p);
@@ -580,6 +584,7 @@ pub fn commands_for(p: &Project) -> Vec<Command> {
             tags: vec!["project".into(), "sim".into(), p.id.clone()],
         });
     }
+    out.extend(crate::panels::jobs::start_commands(p));
     out.push(Command {
         id: format!("projects.reveal.{}", p.id),
         title: format!("Reveal {} in Finder", p.name),
@@ -599,11 +604,16 @@ fn terminal_action(title: &str, cwd: &Path, command: Option<String>) -> Action {
         Some(c) => format!("{cd} && {c} && exec $SHELL"),
         None => format!("{cd} && exec $SHELL"),
     };
+    terminal_command(title, inner)
+}
+
+/// Open a terminal window running `line` through the login shell.
+pub fn terminal_command(title: &str, line: String) -> Action {
     let ghostty = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
     let argv: Vec<String> = if Path::new(ghostty).exists() {
-        vec![ghostty.into(), "-e".into(), "/bin/zsh".into(), "-lc".into(), inner]
+        vec![ghostty.into(), "-e".into(), "/bin/zsh".into(), "-lc".into(), line]
     } else {
-        let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = line.replace('\\', "\\\\").replace('"', "\\\"");
         vec!["osascript".into(), "-e".into(), format!("tell application \"Terminal\" to do script \"{escaped}\"")]
     };
     Action::from_vec(title, argv, Danger::Safe).detached()

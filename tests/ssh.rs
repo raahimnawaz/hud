@@ -38,6 +38,9 @@ impl Live {
         let home = d.join("h");
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::create_dir_all(home.join(".config/hud")).unwrap();
+        // The remote side's own tmux server, kept apart from the owner's.
+        std::fs::create_dir_all(d.join("t")).unwrap();
+        std::fs::create_dir_all(d.join("rt")).unwrap();
         let keygen = |f: &Path| assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", ""]).arg("-f").arg(f).status().unwrap().success());
         keygen(&d.join("hostkey"));
         keygen(&home.join(".ssh/id_ed25519"));
@@ -49,8 +52,9 @@ impl Live {
         std::fs::write(
             d.join("sshd_config"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey \"{0}/hostkey\"\nAuthorizedKeysFile \"{0}/authorized_keys\"\nPidFile \"{0}/sshd.pid\"\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
-                d.display()
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey \"{0}/hostkey\"\nAuthorizedKeysFile \"{0}/authorized_keys\"\nPidFile \"{0}/sshd.pid\"\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSetEnv \"TMUX_TMPDIR={0}/rt\" \"PATH={1}\"\n",
+                d.display(),
+                std::env::var("PATH").unwrap()
             ),
         )
         .unwrap();
@@ -102,6 +106,7 @@ impl Live {
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", self.home())
             .env("TERM", "xterm-256color")
+            .env("TMUX_TMPDIR", self.dir.path().join("t"))
             .output()
             .unwrap();
         (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -117,6 +122,10 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        // $TMUX would win over TMUX_TMPDIR and name the owner's server.
+        for t in ["t", "rt"] {
+            let _ = Command::new("tmux").arg("kill-server").env_remove("TMUX").env("TMUX_TMPDIR", self.dir.path().join(t)).output();
+        }
         self.stop();
     }
 }
@@ -220,4 +229,88 @@ fn a_local_agent_action_does_not_wait_on_ssh_probes() {
     let _ = child.wait();
     assert_eq!(reply["result"]["structuredContent"]["outcome"], "done", "{reply}");
     assert!(took < Duration::from_secs(2), "a local action waited {took:?} on probing a dead host");
+}
+
+#[test]
+fn a_job_on_a_remote_host_runs_there_and_outlives_hud() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("SKIPPED: no tmux");
+        return;
+    }
+    let Some(live) = Live::start("") else { return };
+    let remote = live.dir.path().join("remote dir");
+    std::fs::create_dir_all(&remote).unwrap();
+    std::fs::create_dir_all(live.dir.path().join("p")).unwrap();
+    std::fs::write(
+        live.home().join(".config/hud/projects.yaml"),
+        format!(
+            "- id: demo\n  root: {}\n  jobs:\n    - {{name: build, target: testbox, dir: \"{}\", run: [sh, -c, 'echo remote in $PWD; sleep 30']}}\n",
+            live.dir.path().join("p").display(),
+            remote.display()
+        ),
+    )
+    .unwrap();
+    let (code, screen, err) = live.hud(&["--snapshot", "160x48", "--keys", ":start build\\n"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(screen.contains("Start build · demo — done"), "{screen}");
+    let t = Instant::now();
+    let s = loop {
+        let (_, out, _) = live.hud(&["sessions", "--json"]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let hit = v["sessions"].as_array().unwrap().iter().find(|s| s["job"] == "build" && s["output"].to_string().contains("remote in")).cloned();
+        if let Some(s) = hit {
+            break s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no remote build: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(s["target"], "testbox", "{s}");
+    assert_eq!(s["running"], true);
+    assert!(s["output"].to_string().contains("remote dir"), "ran in the remote dir: {s}");
+}
+
+#[test]
+fn an_agent_can_name_a_remote_job() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("SKIPPED: no tmux");
+        return;
+    }
+    let Some(live) = Live::start("") else { return };
+    std::fs::create_dir_all(live.dir.path().join("p")).unwrap();
+    std::fs::write(
+        live.home().join(".config/hud/projects.yaml"),
+        format!("- id: demo\n  root: {}\n  jobs:\n    - {{name: build, target: testbox, run: [sleep, '30']}}\n", live.dir.path().join("p").display()),
+    )
+    .unwrap();
+    let (code, screen, err) = live.hud(&["--snapshot", "160x48", "--keys", ":start build\\n"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(screen.contains("— done"), "{screen}");
+    let (_, out, _) = live.hud(&["sessions", "--json"]);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let name = v["sessions"][0]["name"].as_str().unwrap_or_else(|| panic!("{v}")).to_string();
+    // No hud window is open: a CAUTION stop is refused for want of the
+    // owner, not because hud does not know the job.
+    use std::io::{BufRead, BufReader, Write};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hud"))
+        .arg("mcp")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", live.home())
+        .env("TMUX_TMPDIR", live.dir.path().join("t"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"t","version":"0"}}}}}}"#).unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"run_action","arguments":{{"id":"jobs.stop.testbox.{name}"}}}}}}"#).unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    lines.next().unwrap().unwrap();
+    let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    drop(stdin);
+    let _ = child.wait();
+    let r = &reply["result"]["structuredContent"];
+    assert_eq!(r["outcome"], "refused", "{reply}");
+    assert!(!r.to_string().contains("unknown action id"), "{reply}");
 }

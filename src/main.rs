@@ -32,6 +32,7 @@ commands (print JSON once and exit, for scripts and agents):
   hud bom PROJECT --json        the KiCad bill of materials
   hud apps [APP] --json         installed and running tools; naming one runs its probes
   hud machines --json           your machines and whether they answer
+  hud sessions --json           jobs running in tmux, here and on your hosts
   hud actions [PROJECT] --json  the actions hud offers: id, danger and target
   hud mcp                       the same reads as an MCP server on stdio, for agents
                                 (Claude Code: claude mcp add hud -- hud mcp)
@@ -153,7 +154,7 @@ fn main() {
         }
         // Let any action the keys started finish and be logged.
         let wait = Instant::now();
-        while app.running > 0 && wait.elapsed() < Duration::from_secs(5) {
+        while (app.running > 0 || app.sessions_due) && wait.elapsed() < Duration::from_secs(5) {
             app.tick(0.05);
             std::thread::sleep(Duration::from_millis(20));
         }

@@ -65,6 +65,7 @@ pub enum Msg {
     Agent(agent::Request),
     Vitals(Vitals),
     Machines(Vec<Machine>),
+    Sessions(Vec<crate::core::session::Session>, Vec<(String, String)>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +81,7 @@ pub enum Tab {
     Detail,
     Files,
     Terminal,
+    Jobs,
 }
 
 /// What an unlock leads to once the machine name is typed.
@@ -156,6 +158,17 @@ pub struct App {
     rx: Receiver<Msg>,
     wake_projects: Sender<()>,
     wake_systems: Sender<()>,
+    wake_sessions: Sender<()>,
+    /// Hosts that answered the last machine probe.
+    online_hosts: Vec<String>,
+    /// What the sessions scanner reaches: the online hosts a job runs on,
+    /// or all online hosts while the JOBS tab is open; and whether it reads
+    /// each session's output (only while the tab is open).
+    scan_hosts: Arc<Mutex<(Vec<String>, bool)>>,
+    machines_seen: bool,
+    /// The scanner was woken and has not reported since.
+    pub sessions_due: bool,
+    pub jobs: crate::panels::jobs::JobsPanel,
     inspect_id: Arc<Mutex<Option<String>>>,
     pending: usize,
     /// Actions started and not yet reported back.
@@ -246,6 +259,8 @@ impl App {
         });
         vitals::spawn_sampler(tx.clone(), Msg::Vitals, app_words);
         machines::spawn_watcher(cfg.clone(), tx.clone(), Msg::Machines);
+        let scan_hosts = Arc::new(Mutex::new((Vec::new(), false)));
+        let wake_sessions = Self::start_session_scanner(tx.clone(), scan_hosts.clone());
 
         let theme = crate::ui::theme::by_name(&cfg.theme);
         let mut app = App {
@@ -276,8 +291,16 @@ impl App {
             rx,
             wake_projects,
             wake_systems,
+            wake_sessions,
+            online_hosts: vec![],
+            scan_hosts,
+            machines_seen: false,
+            sessions_due: false,
+            jobs: Default::default(),
             inspect_id,
-            pending: 2,
+            // Projects, systems and sessions; and the first machine probe
+            // when there are hosts, so a job for one can start at once.
+            pending: 3 + usize::from(!cfg.hosts.is_empty()),
             running: 0,
             quit: false,
             started: Instant::now(),
@@ -310,6 +333,51 @@ impl App {
 
     fn t(&self) -> Theme {
         THEMES[self.theme]
+    }
+
+    /// Tell the sessions scanner what to reach, and wake it when that changes
+    /// (a host came up, the JOBS tab opened).
+    fn sync_session_scan(&mut self) {
+        let open = self.tab == Tab::Jobs;
+        let wanted: Vec<String> = self
+            .online_hosts
+            .iter()
+            .filter(|h| open || self.projects.projects.iter().any(|p| p.jobs.iter().any(|j| j.target.as_deref() == Some(h.as_str()))) || self.jobs.sessions.iter().any(|s| &s.target == *h))
+            .cloned()
+            .collect();
+        let next = (wanted, open);
+        let changed = self.scan_hosts.lock().map(|mut g| {
+            let c = *g != next;
+            *g = next;
+            c
+        });
+        if changed.unwrap_or(false) {
+            self.sessions_due = true;
+            let _ = self.wake_sessions.send(());
+        }
+    }
+
+    /// tmux sessions here and on the hosts that answer, every 3 s or when
+    /// woken (after an action, which may have started or stopped one).
+    fn start_session_scanner(tx: Sender<Msg>, want: Arc<Mutex<(Vec<String>, bool)>>) -> Sender<()> {
+        let (w, r) = channel::<()>();
+        std::thread::spawn(move || loop {
+            let (up, capture) = want.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut hosts = vec![("local".to_string(), Host::Local)];
+            if !portable::observing() {
+                hosts.extend(up.into_iter().map(|a| (a.clone(), Host::Ssh { alias: a, allow_power: false })));
+            }
+            let (found, errors) = crate::panels::jobs::scan(hosts, capture);
+            if tx.send(Msg::Sessions(found, errors)).is_err() {
+                return;
+            }
+            if !wait_for_turn(&r, Duration::from_secs(3)) {
+                return;
+            }
+            // Wakes that piled up while listing need only one more pass.
+            while r.try_recv().is_ok() {}
+        });
+        w
     }
 
     /// Two scanner threads. Each scans on its interval, or at once when
@@ -400,7 +468,25 @@ impl App {
                 }
                 Msg::Agent(r) => self.agent_queue.push_back(r),
                 Msg::Vitals(v) => self.vitals = v,
+                Msg::Sessions(found, errors) => {
+                    self.sessions_due = false;
+                    if !self.jobs.loaded {
+                        self.jobs.loaded = true;
+                        self.pending = self.pending.saturating_sub(1);
+                    }
+                    self.jobs.sessions = found;
+                    self.jobs.errors = errors;
+                    let project = self.projects.selected().cloned();
+                    self.jobs.move_by(0, project.as_ref());
+                }
                 Msg::Machines(m) => {
+                    if !self.machines_seen {
+                        self.machines_seen = true;
+                        if !self.cfg.hosts.is_empty() {
+                            self.pending = self.pending.saturating_sub(1);
+                        }
+                    }
+                    self.online_hosts = m.iter().filter(|x| x.online == Some(true)).filter_map(|x| x.alias.clone()).collect();
                     self.sphere.markers = m
                         .iter()
                         .map(|m| {
@@ -424,6 +510,7 @@ impl App {
                 }
             }
         }
+        self.sync_session_scan();
         if self.pending == 0 && self.sphere.state() == SphereState::Polling {
             self.sphere.set_state(SphereState::Idle);
         }
@@ -480,6 +567,8 @@ impl App {
         let mut out = self.projects.commands();
         out.extend(self.systems.commands());
         out.extend(power_commands(&self.targets));
+        out.extend(crate::panels::jobs::session_commands(&self.jobs.sessions, &self.targets));
+        crate::panels::jobs::restart_finished(&mut out, &self.jobs.sessions);
         out
     }
 
@@ -610,6 +699,7 @@ impl App {
 
     fn finish(&mut self, action: Action, target: &str, result: Result<Completed, String>, reply: Option<Sender<Value>>) {
         self.running = self.running.saturating_sub(1);
+        let _ = self.wake_sessions.send(());
         if let Some(r) = reply {
             let _ = r.send(match &result {
                 Err(denied) => json!({ "outcome": "refused", "message": denied }),
@@ -823,10 +913,29 @@ impl App {
                 self.focus = Focus::Projects;
                 return;
             }
-            KeyCode::Char(c @ '1'..='3') if digit || alt => {
-                return self.select_tab([Tab::Detail, Tab::Files, Tab::Terminal][(c as u8 - b'1') as usize]);
+            KeyCode::Char(c @ '1'..='4') if digit || alt => {
+                return self.select_tab([Tab::Detail, Tab::Files, Tab::Terminal, Tab::Jobs][(c as u8 - b'1') as usize]);
             }
             _ => {}
+        }
+        if self.focus == Focus::Pane && self.tab == Tab::Jobs {
+            let project = self.projects.selected().cloned();
+            let id = match k.code {
+                KeyCode::Up | KeyCode::Char('k') => return self.jobs.move_by(-1, project.as_ref()),
+                KeyCode::Down | KeyCode::Char('j') => return self.jobs.move_by(1, project.as_ref()),
+                KeyCode::Enter => self.jobs.enter_id(project.as_ref()),
+                KeyCode::Char('x') => self.jobs.session_id("stop", project.as_ref()),
+                KeyCode::Char('d') => self.jobs.session_id("detach", project.as_ref()),
+                _ => None,
+            };
+            if let Some(id) = id {
+                match self.all_commands().into_iter().find(|c| c.id == id) {
+                    Some(c) => self.dispatch(c.action),
+                    None if k.code == KeyCode::Char('d') => self.notify("nothing is attached to that job", false),
+                    None => {}
+                }
+                return;
+            }
         }
         if self.focus == Focus::Pane && self.tab == Tab::Terminal {
             match self.term.as_mut() {
@@ -1128,9 +1237,10 @@ impl App {
             Tab::Files if self.files_by_tool => String::new(),
             Tab::Files => self.files.status(),
             Tab::Terminal => self.term.as_ref().map(|x| x.status()).unwrap_or_default(),
+            Tab::Jobs => self.jobs.status(),
         };
         let mut title = vec![Span::raw(" ")];
-        for (i, (tab, name)) in [(Tab::Detail, "DETAIL"), (Tab::Files, "FILES"), (Tab::Terminal, "TERMINAL")].into_iter().enumerate() {
+        for (i, (tab, name)) in [(Tab::Detail, "DETAIL"), (Tab::Files, "FILES"), (Tab::Terminal, "TERMINAL"), (Tab::Jobs, "JOBS")].into_iter().enumerate() {
             let style = if tab == self.tab {
                 Style::new().fg(if focused { t.accent } else { t.fg }).add_modifier(Modifier::BOLD)
             } else {
@@ -1164,6 +1274,10 @@ impl App {
                 self.bytool.render(&name, files, inner, f.buffer_mut(), t, focused, &tool)
             }
             Tab::Files => self.files.render(inner, f.buffer_mut(), t, focused),
+            Tab::Jobs => {
+                let project = self.projects.selected().cloned();
+                self.jobs.render(inner, f.buffer_mut(), t, focused, project.as_ref())
+            }
             Tab::Terminal => match self.term.as_mut() {
                 Some(term) => term.render(inner, f.buffer_mut(), t, focused),
                 None => {
@@ -1273,10 +1387,11 @@ impl App {
         let mut spans = vec![];
         let keys: &[(&str, &str)] = match (self.focus, self.tab) {
             (Focus::Pane, Tab::Terminal) if self.term.is_some() => &[("^]", "leave shell"), ("⇧pgup", "scroll back"), ("^q", "quit hud")],
-            (Focus::Pane, Tab::Files) if self.files_by_tool => &[("↑↓", "move"), ("enter", "open"), ("v", "folders"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
-            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("v", "by tool"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
+            (Focus::Pane, Tab::Jobs) => &[("↑↓", "move"), ("enter", "attach/start"), ("d", "detach"), ("x", "stop"), ("1-4", "detail/files/term/jobs"), ("^q", "quit")],
+            (Focus::Pane, Tab::Files) if self.files_by_tool => &[("↑↓", "move"), ("enter", "open"), ("v", "folders"), ("1-4", "detail/files/term/jobs"), ("^q", "quit")],
+            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("v", "by tool"), ("1-4", "detail/files/term/jobs"), ("^q", "quit")],
             (Focus::Systems, _) => &[("^q", "quit"), ("tab", "focus"), ("enter", "actions"), ("i", "installed"), ("r", "refresh"), ("^p", "commands")],
-            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1 2 3", "detail/files/term"), ("enter", "actions"), ("u", "uncommitted"), ("^p", "commands")],
+            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1-4", "detail/files/term/jobs"), ("enter", "actions"), ("u", "uncommitted"), ("^p", "commands")],
         };
         for (k, d) in keys {
             spans.push(Span::styled(format!(" {k} "), key));
