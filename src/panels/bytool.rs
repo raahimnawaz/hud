@@ -18,7 +18,8 @@ pub const MAX_FILES: usize = 5000;
 #[derive(Clone, Debug, Default)]
 pub struct ProjectFiles {
     pub groups: Vec<Group>,
-    pub other: usize,
+    /// Files no tool claims, newest first; listed when the row is opened.
+    pub other: Vec<FileEntry>,
     pub truncated: bool,
     pub note: String,
 }
@@ -60,11 +61,11 @@ pub fn scan_files(root: &Path, types: &FileTypes) -> ProjectFiles {
     for raw in paths {
         let rel = PathBuf::from(String::from_utf8_lossy(raw).into_owned());
         let Ok(meta) = std::fs::metadata(root.join(&rel)) else { continue };
-        let Some(owner) = types.owner(&rel) else {
-            out.other += 1;
+        let entry = FileEntry { rel, size: meta.len(), modified: meta.modified().ok() };
+        let Some(owner) = types.owner(&entry.rel) else {
+            out.other.push(entry);
             continue;
         };
-        let entry = FileEntry { rel, size: meta.len(), modified: meta.modified().ok() };
         match out.groups.iter_mut().find(|g| g.tool_id == owner.tool_id && g.tool_name == owner.tool_name) {
             Some(g) => g.files.push(entry),
             None => out.groups.push(Group { tool_id: owner.tool_id, tool_name: owner.tool_name, files: vec![entry] }),
@@ -73,6 +74,7 @@ pub fn scan_files(root: &Path, types: &FileTypes) -> ProjectFiles {
     for g in &mut out.groups {
         g.files.sort_by(|a, b| b.modified.cmp(&a.modified));
     }
+    out.other.sort_by(|a, b| b.modified.cmp(&a.modified));
     out.groups.sort_by(|a, b| b.files[0].modified.cmp(&a.files[0].modified));
     out
 }
@@ -82,13 +84,28 @@ pub enum Row {
     Group(usize),
     File(usize, usize),
     Other,
+    OtherFile(usize),
 }
 
-/// Cursor and the one expanded group. Reset when the project changes.
+/// What a row is, independent of where it sits: a rescan every 10 s can
+/// reorder groups, so the selection and the open group are kept by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Key {
+    Group(String, String),
+    File(String, String, PathBuf),
+    Other,
+    OtherFile(PathBuf),
+}
+
+const OTHER: (&str, &str) = ("other", "");
+
+/// Selection and the one expanded group. Reset when the project changes.
 #[derive(Clone, Debug, Default)]
 pub struct ByToolView {
-    pub cursor: usize,
-    pub open: Option<usize>,
+    /// Last known row index, the fallback when the selected row disappears.
+    at: usize,
+    sel: Option<Key>,
+    open: Option<(String, String)>,
     root: PathBuf,
     scroll: usize,
 }
@@ -100,35 +117,79 @@ impl ByToolView {
         }
     }
 
+    fn is_open(&self, id: &str, name: &str) -> bool {
+        self.open.as_ref().is_some_and(|(i, n)| i == id && n == name)
+    }
+
     pub fn rows(&self, f: &ProjectFiles) -> Vec<Row> {
         let mut rows = vec![];
         for (g, group) in f.groups.iter().enumerate() {
             rows.push(Row::Group(g));
-            if self.open == Some(g) {
+            if self.is_open(&group.tool_id, &group.tool_name) {
                 rows.extend((0..group.files.len()).map(|i| Row::File(g, i)));
             }
         }
-        if f.other > 0 {
+        if !f.other.is_empty() {
             rows.push(Row::Other);
+            if self.is_open(OTHER.0, OTHER.1) {
+                rows.extend((0..f.other.len()).map(Row::OtherFile));
+            }
         }
         rows
     }
 
-    pub fn move_by(&mut self, f: &ProjectFiles, d: i32) {
-        let n = self.rows(f).len();
-        self.cursor = (self.cursor as i64 + d as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
+    fn key(f: &ProjectFiles, row: Row) -> Key {
+        match row {
+            Row::Group(g) => Key::Group(f.groups[g].tool_id.clone(), f.groups[g].tool_name.clone()),
+            Row::File(g, i) => Key::File(f.groups[g].tool_id.clone(), f.groups[g].tool_name.clone(), f.groups[g].files[i].rel.clone()),
+            Row::Other => Key::Other,
+            Row::OtherFile(i) => Key::OtherFile(f.other[i].rel.clone()),
+        }
     }
 
-    /// On a group: expand it, or close it if open. On a file: (tool, path).
+    /// The selected row's index in `f`, found by name; if it is gone, the
+    /// last index, clamped to what is there now.
+    pub fn cursor(&mut self, f: &ProjectFiles) -> usize {
+        let rows = self.rows(f);
+        let found = self.sel.as_ref().and_then(|k| rows.iter().position(|&r| &Self::key(f, r) == k));
+        self.at = found.unwrap_or(self.at).min(rows.len().saturating_sub(1));
+        self.at
+    }
+
+    fn select(&mut self, f: &ProjectFiles, i: usize) {
+        let rows = self.rows(f);
+        self.at = i.min(rows.len().saturating_sub(1));
+        self.sel = rows.get(self.at).map(|&r| Self::key(f, r));
+    }
+
+    pub fn move_by(&mut self, f: &ProjectFiles, d: i32) {
+        let c = self.cursor(f) as i64;
+        self.select(f, (c + d as i64).max(0) as usize);
+    }
+
+    /// On a group: expand it, or close it if open. On a file: (tool, path),
+    /// with tool "other" for files no tool claims.
     pub fn activate(&mut self, f: &ProjectFiles) -> Option<(String, PathBuf)> {
-        match self.rows(f).get(self.cursor).copied()? {
+        let c = self.cursor(f);
+        let row = self.rows(f).get(c).copied()?;
+        let toggle = |v: &mut Self, id: &str, name: &str| {
+            v.open = if v.is_open(id, name) { None } else { Some((id.into(), name.into())) };
+        };
+        match row {
             Row::Group(g) => {
-                self.open = if self.open == Some(g) { None } else { Some(g) };
-                self.cursor = self.rows(f).iter().position(|r| *r == Row::Group(g)).unwrap_or(0);
+                toggle(self, &f.groups[g].tool_id, &f.groups[g].tool_name);
+                let i = self.rows(f).iter().position(|r| *r == Row::Group(g)).unwrap_or(0);
+                self.select(f, i);
+                None
+            }
+            Row::Other => {
+                toggle(self, OTHER.0, OTHER.1);
+                let i = self.rows(f).iter().position(|r| *r == Row::Other).unwrap_or(0);
+                self.select(f, i);
                 None
             }
             Row::File(g, i) => Some((f.groups[g].tool_id.clone(), f.groups[g].files[i].rel.clone())),
-            Row::Other => None,
+            Row::OtherFile(i) => Some((OTHER.0.into(), f.other[i].rel.clone())),
         }
     }
 
@@ -145,23 +206,24 @@ impl ByToolView {
         Paragraph::new(Line::from(left)).render(head, buf);
         Paragraph::new(Line::styled("v folders", dim)).alignment(Alignment::Right).render(head, buf);
 
+        let cursor = self.cursor(f);
         let rows = self.rows(f);
         if rows.is_empty() {
             Paragraph::new(Line::styled(if f.note.is_empty() { "no files yet" } else { "" }, dim)).render(body, buf);
             return;
         }
         let h = body.height as usize;
-        if self.cursor < self.scroll {
-            self.scroll = self.cursor;
-        } else if self.cursor >= self.scroll + h {
-            self.scroll = self.cursor + 1 - h;
+        if cursor < self.scroll {
+            self.scroll = cursor;
+        } else if cursor >= self.scroll + h {
+            self.scroll = cursor + 1 - h;
         }
         let now = SystemTime::now();
         let age = |m: Option<SystemTime>| format_age(m.and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs()));
         let w = body.width as usize;
         for (k, row) in rows.iter().enumerate().skip(self.scroll).take(h) {
             let y = body.y + (k - self.scroll) as u16;
-            let sel = k == self.cursor && focused;
+            let sel = k == cursor && focused;
             let base = if sel { Style::new().bg(t.surface) } else { Style::new() };
             buf.set_style(Rect::new(body.x, y, body.width, 1), base);
             let line = match *row {
@@ -170,7 +232,7 @@ impl ByToolView {
                     let (glyph, installed) = tool(&grp.tool_id);
                     let name_style = if installed { Style::new().fg(t.fg) } else { dim };
                     let newest = &grp.files[0];
-                    let mark = if self.open == Some(g) { "▾" } else { "▸" };
+                    let mark = if self.is_open(&grp.tool_id, &grp.tool_name) { "▾" } else { "▸" };
                     Line::from(vec![
                         Span::styled(format!("{mark} {glyph} "), Style::new().fg(t.accent)),
                         Span::styled(format!("{:<16}", grp.tool_name), name_style.add_modifier(Modifier::BOLD)),
@@ -179,15 +241,22 @@ impl ByToolView {
                         Span::styled(format!("  {}", age(newest.modified)), dim),
                     ])
                 }
-                Row::File(g, i) => {
-                    let e = &f.groups[g].files[i];
+                Row::File(..) | Row::OtherFile(_) => {
+                    let e = match *row {
+                        Row::File(g, i) => &f.groups[g].files[i],
+                        Row::OtherFile(i) => &f.other[i],
+                        _ => unreachable!(),
+                    };
                     Line::from(vec![
                         Span::raw("      "),
                         Span::styled(format!("{:<width$}", clip(&e.rel.to_string_lossy(), w.saturating_sub(22)), width = w.saturating_sub(22)), Style::new().fg(t.fg)),
                         Span::styled(format!("{:>7} {:>4}", human_bytes(e.size), age(e.modified)), dim),
                     ])
                 }
-                Row::Other => Line::styled(format!("    other {:>13}", f.other), dim),
+                Row::Other => {
+                    let mark = if self.is_open(OTHER.0, OTHER.1) { "▾" } else { "▸" };
+                    Line::styled(format!("{mark}   {:<16}{:>5}", "other", f.other.len()), dim)
+                }
             };
             Paragraph::new(line).style(base).render(Rect::new(body.x, y, body.width, 1), buf);
         }
@@ -245,7 +314,7 @@ mod tests {
         let f = scan_files(r.path(), &types());
         let ids: Vec<_> = f.groups.iter().map(|g| g.tool_id.as_str()).collect();
         assert_eq!(ids, ["kicad", "webots", "code"]);
-        assert_eq!(f.other, 1);
+        assert_eq!(f.other.len(), 1);
     }
 
     #[test]
@@ -289,7 +358,7 @@ mod tests {
         }
         let f = scan_files(r.path(), &types());
         assert!(f.truncated);
-        assert_eq!(f.groups.iter().map(|g| g.files.len()).sum::<usize>() + f.other, MAX_FILES);
+        assert_eq!(f.groups.iter().map(|g| g.files.len()).sum::<usize>() + f.other.len(), MAX_FILES);
     }
 
     fn sample() -> ProjectFiles {
@@ -299,7 +368,7 @@ mod tests {
                 Group { tool_id: "kicad".into(), tool_name: "KICAD".into(), files: vec![e("a.kicad_sch"), e("b.kicad_pcb")] },
                 Group { tool_id: "code".into(), tool_name: "CODE · rust".into(), files: vec![e("main.rs")] },
             ],
-            other: 2,
+            other: vec![e("notes.zzz"), e("data.bin")],
             ..Default::default()
         }
     }
@@ -326,11 +395,43 @@ mod tests {
         let mut v = ByToolView::default();
         v.activate(&f);
         v.move_by(&f, 10);
-        assert_eq!(v.rows(&f)[v.cursor], Row::Other);
-        v.cursor = 0;
+        assert_eq!(v.rows(&f)[v.cursor(&f)], Row::Other);
+        v.move_by(&f, -10);
         v.activate(&f);
-        assert_eq!(v.open, None);
+        assert_eq!(v.rows(&f), [Row::Group(0), Row::Group(1), Row::Other]);
         v.move_by(&f, -5);
-        assert_eq!(v.cursor, 0);
+        assert_eq!(v.cursor(&f), 0);
+    }
+
+    #[test]
+    fn selection_follows_its_file_when_a_rescan_reorders_groups() {
+        let f = sample();
+        let mut v = ByToolView::default();
+        v.activate(&f);
+        v.move_by(&f, 2);
+        let mut again = sample();
+        again.groups.swap(0, 1);
+        assert_eq!(v.activate(&again), Some(("kicad".into(), PathBuf::from("b.kicad_pcb"))));
+    }
+
+    #[test]
+    fn cursor_is_clamped_when_rows_shrink() {
+        let f = sample();
+        let mut v = ByToolView::default();
+        v.activate(&f);
+        v.move_by(&f, 10);
+        let fewer = ProjectFiles { groups: vec![f.groups[1].clone()], ..Default::default() };
+        assert_eq!(v.cursor(&fewer), 0);
+    }
+
+    #[test]
+    fn other_opens_and_lists_its_files() {
+        let f = sample();
+        let mut v = ByToolView::default();
+        v.move_by(&f, 2);
+        assert_eq!(v.activate(&f), None);
+        assert_eq!(v.rows(&f).last(), Some(&Row::OtherFile(1)));
+        v.move_by(&f, 1);
+        assert_eq!(v.activate(&f), Some(("other".into(), PathBuf::from("notes.zzz"))));
     }
 }
