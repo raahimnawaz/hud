@@ -29,12 +29,11 @@ commands (print JSON once and exit, for scripts and agents):
   hud bom PROJECT --json        the KiCad bill of materials
   hud apps [APP] --json         installed and running tools; naming one runs its probes
   hud machines --json           your machines and whether they answer
-  hud actions [PROJECT] --json  the actions hud offers, with id, danger and argv
+  hud actions [PROJECT] --json  the actions hud offers: id, danger and target
 
-  PROJECT is an exact id or name, or a unique prefix.
+  PROJECT and APP are an id or name, any case, or a unique prefix.
 
 options:
-
   --portable DIR    run from a stick: every file hud writes goes to DIR/hud-data
   --make-stick DIR  copy this hud onto a stick at DIR, with launchers and hashes
   --snapshot WxH    print one frame as text and exit; --keys presses keys
@@ -84,6 +83,11 @@ fn main() {
     let mut cfg = Config::load();
 
     let words = headless::positionals(&args);
+    if words.is_empty() && args.iter().any(|a| a == "--json") {
+        // Without a command, --json would start the TUI and hang a script.
+        eprint!("{HELP}");
+        std::process::exit(2);
+    }
     if !words.is_empty() {
         std::process::exit(headless::run(&words, &cfg));
     }

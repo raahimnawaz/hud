@@ -158,6 +158,33 @@ starts are not counted):
 
 The Python version this replaced used 15–21% visible, and 56 MB.
 
+### For scripts and agents: JSON commands
+
+The same reads, without the screen: each command scans once, prints one JSON
+document and exits, so a script or an AI agent can use hud from a shell.
+
+```bash
+hud status --json              # projects: branch, dirty count, checkouts, tags
+hud files rover --json         # rover's files grouped by the tool that opens them
+hud bom motor --json           # the KiCad BOM: lines, quantities, missing footprints
+hud apps --json                # installed and running tools
+hud apps docker --json         # one tool, with its probes (containers, images, ...)
+hud machines --json            # your machines and whether they answer
+hud actions rover --json       # what hud can do for rover: id, danger, target
+```
+
+Every document starts with `"schema": 1`, the hud version and `"mode"`.
+Project roots are absolute and paths inside a project are relative. A
+project or app is named by its id or name, in any case, or a unique prefix;
+an unknown or ambiguous name exits 2 and lists the candidates on stderr. No
+path outside the project roots is printed: actions carry no argv, and app
+install paths are left out. These commands only read: they run no actions
+and write nothing. On a stick, observe mode applies: tools' probes stay
+paused and `"mode"` says `"observe"`.
+
+On this Mac, across 20 real projects, `status` takes 0.9 s and the others
+under 0.05 s.
+
 ---
 
 ## Architecture
@@ -224,7 +251,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 71 tests, no KiCad or network required
+./run test           # 91 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -275,8 +302,9 @@ What is verified:
 - **The rest of portable mode:** Windows and Linux builds, code signing and
   a signed manifest, change with rollback, a measured cold start, and a run
   on a clean VM. See step 10.
-- **Agent access** (JSON commands, an MCP server, agent actions behind the
-  owner's approval). Designed; steps 2–4. Files by tool (step 1) is built.
+- **Agent access:** files by tool (step 1) and the JSON commands (step 2)
+  are built; the MCP server and agent actions behind the owner's approval
+  (steps 3–4) are designed.
 - **The sidecar VM, Nix environments, tmux sessions, drive and board
   management, background jobs.** Planned; see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
@@ -380,7 +408,7 @@ Done when: the demo projects show their KiCad, Webots, notebook and code
 files grouped and newest first, ignored files are absent, and Enter on a
 schematic opens KiCad.
 
-### 2. hud for agents: JSON commands
+### 2. hud for agents: JSON commands (done)
 
 hud should be usable by an AI agent, not only by a person. One-shot
 commands that scan once, print JSON and exit: `hud status`, `files`, `bom`,

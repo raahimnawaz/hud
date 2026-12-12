@@ -29,13 +29,16 @@ const VALUED: [&str; 7] = ["--portable", "--snapshot", "--keys", "--theme", "--s
 /// The words on the command line that are not flags or flag values.
 pub fn positionals(args: &[String]) -> Vec<String> {
     let mut out = vec![];
-    let mut skip = false;
+    let mut value_next = false;
     for a in args.iter().skip(1) {
-        if skip {
-            skip = false;
-        } else if VALUED.contains(&a.as_str()) {
-            skip = true;
-        } else if !a.starts_with('-') {
+        let is_flag = a.starts_with('-');
+        // A value never starts with '-': `--snapshot --keys x` has none.
+        if std::mem::take(&mut value_next) && !is_flag {
+            continue;
+        }
+        if VALUED.contains(&a.as_str()) {
+            value_next = true;
+        } else if !is_flag {
             out.push(a.clone());
         }
     }
@@ -49,12 +52,19 @@ pub fn run(words: &[String], cfg: &Config) -> i32 {
     let name = words.get(1).map(String::as_str);
     let body = match (words[0].as_str(), name) {
         ("status", _) => status(cfg),
-        ("apps", n) => apps(cfg, n),
+        ("apps", n) => match apps(cfg, n) {
+            Ok(v) => v,
+            Err(msg) => {
+                eprintln!("hud: {msg}");
+                return 2;
+            }
+        },
         ("machines", _) => machines(cfg),
         ("actions", None) => actions(cfg, None),
         (cmd @ ("files" | "bom" | "actions"), Some(n)) => {
             let projects = discover(cfg);
-            match find(&projects, n) {
+            let names: Vec<(&str, &str)> = projects.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+            match find(&names, n, "project").map(|i| &projects[i]) {
                 Ok(p) => match cmd {
                     "files" => files(cfg, p),
                     "bom" => bom(p),
@@ -79,35 +89,63 @@ pub fn run(words: &[String], cfg: &Config) -> i32 {
     if let (Value::Object(d), Value::Object(b)) = (&mut doc, body) {
         d.extend(b);
     }
-    // A closed pipe (`| head`) is the reader's choice, not an error.
-    let _ = writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
-    0
-}
-
-/// Exact id, then exact name, then a unique case-insensitive id prefix.
-fn find<'a>(projects: &'a [Project], name: &str) -> Result<&'a Project, String> {
-    if let Some(p) = projects.iter().find(|p| p.id == name).or_else(|| projects.iter().find(|p| p.name == name)) {
-        return Ok(p);
-    }
-    let lower = name.to_lowercase();
-    let hits: Vec<&Project> = projects.iter().filter(|p| p.id.to_lowercase().starts_with(&lower)).collect();
-    match hits.as_slice() {
-        [one] => Ok(one),
-        [] => Err(format!("no project matches '{name}'; projects: {}", projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))),
-        many => Err(format!("'{name}' matches {}", many.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))),
+    match writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&doc).unwrap_or_default()) {
+        Ok(()) => 0,
+        // A closed pipe (`| head`) is the reader's choice, not an error.
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(e) => {
+            eprintln!("hud: could not write the output: {e}");
+            1
+        }
     }
 }
 
-fn repo(r: &RepoState) -> Value {
+/// Which of `names` (id, display name) `query` means: an exact id, then an
+/// exact name, then either ignoring case, then a unique id prefix ignoring
+/// case. Two equally good matches are ambiguous, never a silent pick.
+fn find(names: &[(&str, &str)], query: &str, kind: &str) -> Result<usize, String> {
+    let all = || names.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(", ");
+    if query.is_empty() {
+        return Err(format!("name a {kind}; {kind}s: {}", all()));
+    }
+    let q = query.to_lowercase();
+    let tiers: [&dyn Fn(&str, &str) -> bool; 4] = [
+        &|id, _| id == query,
+        &|_, name| name == query,
+        &|id, name| id.to_lowercase() == q || name.to_lowercase() == q,
+        &|id, _| id.to_lowercase().starts_with(&q),
+    ];
+    for tier in tiers {
+        let hits: Vec<usize> = (0..names.len()).filter(|&i| tier(names[i].0, names[i].1)).collect();
+        match hits.as_slice() {
+            [] => continue,
+            [one] => return Ok(*one),
+            many => return Err(format!("'{query}' matches {}", many.iter().map(|&i| names[i].0).collect::<Vec<_>>().join(", "))),
+        }
+    }
+    Err(format!("no {kind} matches '{query}'; {kind}s: {}", all()))
+}
+
+fn null_if_empty(s: &str) -> Value {
+    if s.is_empty() { Value::Null } else { Value::from(s) }
+}
+
+/// A repo or checkout; `root` makes a path inside the project relative.
+fn repo(r: &RepoState, root: Option<&Path>) -> Value {
+    let path = match root.and_then(|root| r.path.strip_prefix(root).ok()) {
+        Some(p) if p.as_os_str().is_empty() => ".".to_string(),
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => r.path.display().to_string(),
+    };
     json!({
-        "path": r.path.display().to_string(),
+        "path": path,
         "is_repo": r.is_repo,
-        "branch": r.branch,
+        "branch": null_if_empty(&r.branch),
         "ahead": r.ahead,
         "behind": r.behind,
         "dirty": r.dirty,
         "last_commit_age_s": r.age,
-        "error": if r.error.is_empty() { Value::Null } else { Value::from(r.error.clone()) },
+        "error": null_if_empty(&r.error),
     })
 }
 
@@ -131,9 +169,9 @@ fn status(cfg: &Config) -> Value {
                 "state": state,
                 "dirty": p.dirty(),
                 "tags": p.caps.tags(),
-                "repos": p.repos.iter().map(repo).collect::<Vec<_>>(),
-                "checkouts": p.checkout_states.iter().map(repo).collect::<Vec<_>>(),
-                "branches": p.branches.iter().map(|b| json!({ "name": b.name, "last_commit_age_s": b.age, "upstream": b.track })).collect::<Vec<_>>(),
+                "repos": p.repos.iter().map(|r| repo(r, Some(&p.root))).collect::<Vec<_>>(),
+                "checkouts": p.checkout_states.iter().map(|r| repo(r, None)).collect::<Vec<_>>(),
+                "branches": p.branches.iter().map(|b| json!({ "name": b.name, "last_commit_age_s": b.age, "upstream": null_if_empty(&b.track) })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -206,17 +244,24 @@ fn rel(path: &Path, root: &Path) -> String {
 
 /// Installed and running tools. Probes run only for an app named on the
 /// command line: one CLI per installed tool would make every call slow.
-fn apps(cfg: &Config, name: Option<&str>) -> Value {
+fn apps(cfg: &Config, name: Option<&str>) -> Result<Value, String> {
     let mut sys = SystemsPanel::new(cfg);
     sys.refresh();
     let known = sys.apps.len();
+    let present: Vec<usize> = (0..sys.apps.len()).filter(|&i| sys.apps[i].status != Status::Absent).collect();
+    let pick = match name {
+        Some(n) => {
+            let names: Vec<(&str, &str)> = present.iter().map(|&i| (sys.apps[i].id.as_str(), sys.apps[i].name.as_str())).collect();
+            Some(present[find(&names, n, "installed app")?])
+        }
+        None => None,
+    };
     let target = Target::local();
-    let list: Vec<Value> = sys
-        .apps
+    let list: Vec<Value> = present
         .iter()
-        .filter(|a| a.status != Status::Absent)
-        .filter(|a| name.is_none_or(|n| a.id == n))
-        .map(|a| {
+        .filter(|&&i| pick.is_none_or(|p| p == i))
+        .map(|&i| {
+            let a = &sys.apps[i];
             let mut v = json!({
                 "id": a.id,
                 "name": a.name,
@@ -233,10 +278,7 @@ fn apps(cfg: &Config, name: Option<&str>) -> Value {
             v
         })
         .collect();
-    if let (Some(n), true) = (name, list.is_empty()) {
-        return json!({ "apps": [], "known": known, "note": format!("'{n}' is not a known installed app") });
-    }
-    json!({ "apps": list, "known": known })
+    Ok(json!({ "apps": list, "known": known }))
 }
 
 fn machines(cfg: &Config) -> Value {
@@ -245,25 +287,42 @@ fn machines(cfg: &Config) -> Value {
     json!({ "machines": ms.iter().map(|m| json!({ "name": m.name, "host": m.host, "port": m.port, "source": m.source, "online": m.online })).collect::<Vec<_>>() })
 }
 
-fn command(c: &Command) -> Value {
+/// `text` with every absolute path outside `roots` cut to its file name.
+fn outside_paths_trimmed(text: &str, roots: &[&Path]) -> String {
+    text.split(' ')
+        .map(|w| {
+            let p = Path::new(w);
+            if w.starts_with('/') && !roots.iter().any(|r| p.starts_with(r)) {
+                p.file_name().map_or("…".into(), |n| format!("…/{}", n.to_string_lossy()))
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn command(c: &Command, roots: &[&Path]) -> Value {
     json!({
         "id": c.id,
         "title": c.title,
-        "subtitle": c.subtitle,
+        "subtitle": outside_paths_trimmed(&c.subtitle, roots),
         "danger": c.action.danger.name(),
         "target": c.action.target.clone().unwrap_or_else(|| "local".into()),
-        "argv": c.action.argv,
         "tags": c.tags,
     })
 }
 
 /// The actions hud offers, as the palette lists them. With a project, only
-/// that project's own.
+/// that project's own. No argv: it names install paths and system binaries
+/// outside the project roots, and an agent acts by id.
 fn actions(cfg: &Config, project: Option<&Project>) -> Value {
+    let projects = discover(cfg);
+    let roots: Vec<&Path> = projects.iter().map(|p| p.root.as_path()).collect();
     let cmds = match project {
         Some(p) => ProjectsPanel { projects: vec![p.clone()], ..Default::default() }.commands(),
         None => {
-            let mut out = ProjectsPanel { projects: discover(cfg), ..Default::default() }.commands();
+            let mut out = ProjectsPanel { projects: projects.clone(), ..Default::default() }.commands();
             let mut sys = SystemsPanel::new(cfg);
             sys.refresh();
             out.extend(sys.commands());
@@ -272,7 +331,7 @@ fn actions(cfg: &Config, project: Option<&Project>) -> Value {
             out
         }
     };
-    let mut doc = json!({ "actions": App::unique(cmds).iter().map(command).collect::<Vec<_>>() });
+    let mut doc = json!({ "actions": App::unique(cmds).iter().map(|c| command(c, &roots)).collect::<Vec<_>>() });
     if let Some(p) = project {
         doc["project"] = project_head(p);
     }

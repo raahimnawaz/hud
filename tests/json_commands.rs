@@ -166,7 +166,7 @@ fn machines_reads_ssh_config() {
 }
 
 #[test]
-fn actions_carry_id_danger_and_argv() {
+fn actions_carry_id_danger_and_target() {
     let h = home();
     let v = json(h.path(), &["actions", "--json"]);
     let all = v["actions"].as_array().unwrap();
@@ -175,7 +175,7 @@ fn actions_carry_id_danger_and_argv() {
     assert!(ids.iter().any(|i| i.starts_with("power.")), "{ids:?}");
     let shut = all.iter().find(|a| a["id"].as_str().unwrap().starts_with("power.Shut down")).unwrap();
     assert_eq!(shut["danger"], "DESTRUCTIVE");
-    assert!(shut["argv"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(shut.get("argv").is_none(), "argv names paths outside the projects");
     assert_eq!(shut["target"], "local");
 
     let v = json(h.path(), &["actions", "rover", "--json"]);
@@ -262,4 +262,94 @@ fn listing(root: &Path) -> String {
     }
     out.sort();
     out.join("\n")
+}
+
+/// Every absolute path in the output is inside a project root: app install
+/// paths and system binaries stay out of what an agent reads.
+#[test]
+fn no_path_outside_the_project_roots_is_printed() {
+    let h = home();
+    let root = h.path().display().to_string();
+    for cmd in [&["status"][..], &["files", "rover"], &["bom", "rover"], &["apps"], &["actions"], &["actions", "rover"]] {
+        let mut args = cmd.to_vec();
+        args.push("--json");
+        let v = json(h.path(), &args);
+        let mut bad = vec![];
+        walk(&v, &mut |s| {
+            if s.starts_with('/') && !s.starts_with(&root) {
+                bad.push(s.to_string());
+            }
+        });
+        assert!(bad.is_empty(), "{args:?} printed {bad:?}");
+    }
+}
+
+fn walk(v: &Value, f: &mut dyn FnMut(&str)) {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().for_each(|x| walk(x, f)),
+        Value::Object(o) => o.values().for_each(|x| walk(x, f)),
+        _ => {}
+    }
+}
+
+#[test]
+fn documents_start_with_the_schema() {
+    let h = home();
+    let out = run(h.path(), &["machines", "--json"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.trim_start().trim_start_matches('{').trim_start().starts_with("\"schema\": 1"), "{text}");
+}
+
+#[test]
+fn paths_inside_a_project_are_relative() {
+    let h = home();
+    let v = json(h.path(), &["status", "--json"]);
+    assert_eq!(project(&v, "rover")["repos"][0]["path"], ".");
+}
+
+#[test]
+fn json_without_a_command_is_a_usage_error_not_the_tui() {
+    let h = home();
+    let out = run(h.path(), &["--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hud status"));
+}
+
+#[test]
+fn a_valued_flag_missing_its_value_does_not_eat_the_next_flag() {
+    let h = home();
+    // As on main: --snapshot takes its default size and --keys still applies.
+    let out = run(h.path(), &["--snapshot", "--keys", "2"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn project_names_match_case_insensitively_before_prefixes() {
+    let h = home();
+    assert_eq!(json(h.path(), &["files", "ROVER", "--json"])["project"]["id"], "rover");
+    let out = run(h.path(), &["files", "", "--json"]);
+    assert_eq!(out.status.code(), Some(2), "an empty name must not match by prefix");
+}
+
+#[test]
+fn apps_are_named_like_projects_and_unknown_ones_exit_2() {
+    let h = home();
+    std::fs::write(
+        h.path().join(".config/hud/apps.yaml"),
+        "- id: probe\n  name: PROBE TOOL\n  detect: {always: true}\n  inspect:\n    - {label: echo, exec: [echo, hi]}\n",
+    )
+    .unwrap();
+    assert_eq!(json(h.path(), &["apps", "PRO", "--json"])["apps"][0]["id"], "probe");
+    assert_eq!(json(h.path(), &["apps", "PROBE TOOL", "--json"])["apps"][0]["id"], "probe");
+    let out = run(h.path(), &["apps", "zzz", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("probe"));
+}
+
+#[test]
+fn no_value_is_null_not_an_empty_string() {
+    let h = home();
+    let v = json(h.path(), &["status", "--json"]);
+    assert_eq!(project(&v, "rover")["branches"][0]["upstream"], Value::Null);
 }
