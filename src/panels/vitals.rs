@@ -57,6 +57,20 @@ pub fn group_processes(procs: Vec<(String, f32, u64)>) -> Vec<(String, f32, u64)
     groups.into_iter().map(|(n, c, m, k)| (if k > 1 { format!("{n} ×{k}") } else { n }, c, m)).collect()
 }
 
+/// `name` in at most `w` characters, cutting the name and keeping any
+/// "×N" count whole.
+pub fn fit_name(name: &str, w: usize) -> String {
+    if name.chars().count() <= w {
+        return name.to_string();
+    }
+    let (base, count) = match name.rsplit_once(" ×") {
+        Some((b, c)) => (b, format!(" ×{c}")),
+        None => (name, String::new()),
+    };
+    let room = w.saturating_sub(count.chars().count() + 1);
+    format!("{}…{count}", base.chars().take(room).collect::<String>())
+}
+
 pub fn spawn_sampler<M: Send + 'static>(tx: Sender<M>, wrap: fn(Vitals) -> M) {
     std::thread::spawn(move || {
         let Ok(mut sys) = System::new_with_specifics(RefreshKind::nothing()) else { return };
@@ -190,7 +204,7 @@ impl Vitals {
         let name_w = w.saturating_sub(14).max(6);
         let mut lines = vec![Line::styled(format!(" {:<nw$}{:>5} {:>5}", "PROCESS", "CPU", "MEM", nw = name_w - 1), head)];
         for (name, cpu, mem) in &self.top {
-            let n: String = name.chars().take(name_w - 1).collect();
+            let n = fit_name(name, name_w - 1);
             lines.push(Line::from(vec![
                 Span::raw(format!(" {n:<width$}", width = name_w - 1)),
                 Span::styled(format!("{cpu:>4.0}% {:>5}", human_bytes(*mem)), dim),
@@ -227,5 +241,17 @@ mod group_tests {
         let g = group_processes(procs);
         assert_eq!(g[0], ("Google Chrome ×3".to_string(), 13.0, 800));
         assert_eq!(g[1], ("zsh".to_string(), 0.5, 5));
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    #[test]
+    fn the_count_survives_a_short_column() {
+        assert_eq!(fit_name("mdworker_shared ×12", 14), "mdworker_… ×12");
+        assert_eq!(fit_name("zsh", 14), "zsh");
+        assert_eq!(fit_name("a_very_long_process", 8), "a_very_…");
     }
 }

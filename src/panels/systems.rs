@@ -360,6 +360,12 @@ impl SystemsPanel {
         self.selected().map(|i| self.apps[i].id.clone())
     }
 
+    /// Rows the table draws: the visible apps plus the folded line.
+    pub fn table_rows(&self) -> usize {
+        let folded = !self.show_installed && self.apps.iter().any(|a| a.status == Status::Installed);
+        self.visible().len() + folded as usize
+    }
+
     pub fn render_table(&mut self, area: Rect, buf: &mut Buffer, t: &Theme, focused: bool) {
         let dim = Style::new().fg(t.dim);
         let folded = if self.show_installed { 0 } else { self.apps.iter().filter(|a| a.status == Status::Installed).count() };

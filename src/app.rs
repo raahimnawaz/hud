@@ -956,7 +956,10 @@ impl App {
         let block = frame("systems", &self.systems.status(), &t, self.focus == Focus::Systems);
         let inner = block.inner(sys);
         f.render_widget(block, sys);
-        let [st, sd] = Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)]).spacing(1).areas(inner);
+        // The list takes the rows it needs, up to two fifths; the detail
+        // follows straight after rather than below a gap.
+        let rows = self.systems.table_rows() as u16 + 1;
+        let [st, sd] = Layout::vertical([Constraint::Max(rows.min(inner.height * 2 / 5)), Constraint::Fill(1)]).spacing(1).areas(inner);
         self.areas.systems_table = st;
         self.systems.render_table(st, f.buffer_mut(), &t, self.focus == Focus::Systems);
         self.systems.render_detail(sd, f.buffer_mut(), &t);

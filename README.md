@@ -251,7 +251,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 91 tests, no KiCad or network required
+./run test           # 102 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -733,6 +733,9 @@ rules:
 | `tab` | move between projects, the pane and systems |
 | `1` `2` `3` | the pane: detail, files, terminal (also F1–F3, or alt+1–3) |
 | `v` | in files: by tool, or the folder grid |
+| `e` `c` `f` | the selected project: engage, open in VS Code, reveal in Finder |
+| `u` | jump to the next project with uncommitted work |
+| `i` | list the installed apps that are not running (folded by default) |
 | `ctrl+]` | leave the terminal |
 | `r` | refresh all |
 | `t` | cycle theme (`lattice`, `gotham`, `arc-reactor`, `matrix`, `electric`) |
