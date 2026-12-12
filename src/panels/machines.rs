@@ -105,7 +105,7 @@ pub fn discover(cfg: &Config) -> Vec<Machine> {
         }
     }
     // Running the tailscale CLI counts as running a tool on the host.
-    if !portable::observing() {
+    if !portable::observing() && cfg.tailscale {
         for p in tailscale_peers() {
             if !out.iter().any(|m| m.name.eq_ignore_ascii_case(&p.name)) {
                 out.push(p);

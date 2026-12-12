@@ -6,7 +6,7 @@ and the hardware designs in your repos, and lets you act on all three without
 leaving the keyboard. One Rust binary, about 3 MB, that also runs from a USB
 stick on a machine that has never seen it.
 
-![HUD](docs/main.svg)
+![HUD demo](docs/demo.gif)
 
 ```bash
 git clone https://github.com/raahimnawaz/hud && cd hud
@@ -26,6 +26,8 @@ itself (`hud --snapshot 150x42 --svg FILE`).
 ## What it does
 
 ### One screen
+
+![HUD](docs/main.svg)
 
 - **Left column:** the sphere, with this machine and the machines you work
   with; a clock; a bar for each CPU core and CPU history; memory; network in
@@ -308,7 +310,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 139 tests, no KiCad or network required
+./run test           # 141 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -364,7 +366,6 @@ What is verified:
   approval (step 4) are built.
 - **The sidecar VM, Nix environments, tmux sessions, drive and board
   management, background jobs.** Planned; see Next steps.
-- **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
 
 ---
 
@@ -503,10 +504,22 @@ when an action runs, so an agent's action is visible at a glance.
 
 Done when: those tests pass, and a denied or timed-out request runs nothing.
 
-### 5. The demo GIF
+### 5. The demo GIF (done)
 
-`demo.tape` is ready (`brew install vhs && vhs demo.tape`); a moving demo is
-what a terminal tool needs most.
+`docs/demo.gif` and the screenshots come from a made-up machine, never the
+real one: `docs/demo/demo.sh shots` regenerates the screenshots and
+`docs/demo/demo.sh gif` records the GIF with vhs. The script builds a
+throwaway home with invented projects, apps and SSH hosts, and turns on
+three settings that keep a shared screen clean anywhere:
+
+```toml
+[general]
+name = "workbench"     # the machine name the top bar shows
+[machines]
+tailscale = false      # leave Tailscale peers off the list
+[vitals]
+processes = "apps"     # list only the processes of apps hud knows
+```
 
 ### 6. SSH against a live host
 

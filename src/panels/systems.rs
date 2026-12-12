@@ -115,6 +115,11 @@ impl App {
         })
     }
 
+    /// The word a running process of this app has in its name, lowercase.
+    pub fn process_word(&self) -> String {
+        s(&self.detect, "process").unwrap_or_else(|| self.os_name()).to_lowercase()
+    }
+
     /// The name the OS knows the app by ("Webots", not "WEBOTS").
     pub fn os_name(&self) -> String {
         if let Some(n) = s(&self.detect, "app_name") {

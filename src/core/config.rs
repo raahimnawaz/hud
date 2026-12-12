@@ -36,6 +36,15 @@ pub struct Config {
     pub agent_approve_all: bool,
     /// Seconds an agent request waits in the hud window before it lapses.
     pub agent_timeout: u64,
+    /// `[general] name`: the machine name the top bar shows, when the
+    /// hostname is not one to put on screen. Observe mode's unlock still
+    /// asks for the real one.
+    pub display_name: Option<String>,
+    /// `[machines] tailscale = false` leaves Tailscale peers off the list.
+    pub tailscale: bool,
+    /// `[vitals] processes = "apps"`: list only the processes of apps hud
+    /// knows, so a shared screen shows nothing else that is running.
+    pub processes_apps_only: bool,
 }
 
 impl Default for Config {
@@ -50,6 +59,9 @@ impl Default for Config {
             catalogs: vec!["*".into()],
             agent_approve_all: false,
             agent_timeout: 120,
+            display_name: None,
+            tailscale: true,
+            processes_apps_only: false,
             hosts: vec![],
             apps: vec![],
             projects: vec![],
@@ -89,6 +101,9 @@ impl Config {
         if let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) {
             if let Ok(doc) = text.parse::<toml::Table>() {
                 if let Some(g) = doc.get("general").and_then(|v| v.as_table()) {
+                    if let Some(v) = g.get("name").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
+                        cfg.display_name = Some(v.trim().to_string());
+                    }
                     if let Some(v) = g.get("theme").and_then(|v| v.as_str()) {
                         cfg.theme = v.into();
                     }
@@ -110,6 +125,12 @@ impl Config {
                 }
                 if let Some(roots) = doc.get("projects").and_then(|p| p.get("roots")).and_then(|v| v.as_array()) {
                     cfg.project_roots = roots.iter().filter_map(|r| r.as_str()).map(expand).collect();
+                }
+                if let Some(v) = doc.get("vitals").and_then(|v| v.as_table()) {
+                    cfg.processes_apps_only = v.get("processes").and_then(|v| v.as_str()) == Some("apps");
+                }
+                if let Some(m) = doc.get("machines").and_then(|v| v.as_table()) {
+                    cfg.tailscale = m.get("tailscale").and_then(|v| v.as_bool()).unwrap_or(true);
                 }
                 if let Some(a) = doc.get("agent").and_then(|v| v.as_table()) {
                     cfg.agent_approve_all = a.get("approval").and_then(|v| v.as_str()) == Some("all");

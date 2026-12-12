@@ -71,7 +71,14 @@ pub fn fit_name(name: &str, w: usize) -> String {
     format!("{}…{count}", base.chars().take(room).collect::<String>())
 }
 
-pub fn spawn_sampler<M: Send + 'static>(tx: Sender<M>, wrap: fn(Vitals) -> M) {
+/// Only the processes whose name contains one of `words` (lowercase): the
+/// list `[vitals] processes = "apps"` shows, for sharing a screen.
+pub fn only_apps(procs: Vec<(String, f32, u64)>, words: &[String]) -> Vec<(String, f32, u64)> {
+    procs.into_iter().filter(|(n, _, _)| words.iter().any(|w| n.to_lowercase().contains(w.as_str()))).collect()
+}
+
+/// `apps`: Some(process words) to list only the known apps' processes.
+pub fn spawn_sampler<M: Send + 'static>(tx: Sender<M>, wrap: fn(Vitals) -> M, apps: Option<Vec<String>>) {
     std::thread::spawn(move || {
         let Ok(mut sys) = System::new_with_specifics(RefreshKind::nothing()) else { return };
         let Ok(mut nets) = Networks::new_with_refreshed_list() else { return };
@@ -104,6 +111,10 @@ pub fn spawn_sampler<M: Send + 'static>(tx: Sender<M>, wrap: fn(Vitals) -> M) {
             let ncpu = v.cores.len().max(1) as f32;
             let top: Vec<(String, f32, u64)> =
                 sys.processes().values().map(|p| (p.name().to_string_lossy().into_owned(), p.cpu_usage() / ncpu, p.memory())).collect();
+            let top = match &apps {
+                Some(words) => only_apps(top, words),
+                None => top,
+            };
             let mut top = group_processes(top);
             top.truncate(6);
             v.top = top;
@@ -216,6 +227,15 @@ impl Vitals {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_apps_only_list_keeps_known_apps_and_drops_the_rest() {
+        let procs = vec![("KiCad".to_string(), 3.0, 10), ("Spotify".to_string(), 9.0, 10), ("com.docker.backend".to_string(), 1.0, 10)];
+        let kept = only_apps(procs, &["kicad".into(), "com.docker".into()]);
+        let names: Vec<&str> = kept.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(names, ["KiCad", "com.docker.backend"]);
+    }
+
     use super::*;
 
     #[test]

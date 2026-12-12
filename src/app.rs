@@ -239,7 +239,12 @@ impl App {
 
         let inspect_id = Arc::new(Mutex::new(None));
         let (wake_projects, wake_systems) = Self::start_scanners(&cfg, tx.clone(), inspect_id.clone());
-        vitals::spawn_sampler(tx.clone(), Msg::Vitals);
+        let app_words = cfg.processes_apps_only.then(|| {
+            // The words hud matches running apps by, from each app's detect.
+            let systems = SystemsPanel::new(&cfg);
+            systems.apps.iter().map(|a| a.process_word()).collect::<Vec<String>>()
+        });
+        vitals::spawn_sampler(tx.clone(), Msg::Vitals, app_words);
         machines::spawn_watcher(cfg.clone(), tx.clone(), Msg::Machines);
 
         let theme = crate::ui::theme::by_name(&cfg.theme);
@@ -1177,7 +1182,7 @@ impl App {
         let mut spans = vec![
             Span::styled(" HUD ", Style::new().fg(t.accent).add_modifier(Modifier::BOLD)),
             Span::styled("── ", Style::new().fg(t.faint)),
-            Span::styled(format!("{} · {}", self.machine, self.targets["local"].platform.id()), dim),
+            Span::styled(format!("{} · {}", self.cfg.display_name.as_ref().unwrap_or(&self.machine), self.targets["local"].platform.id()), dim),
         ];
         if let Some((mode, warn)) = self.mode_label() {
             spans.push(Span::styled(" ── ", Style::new().fg(t.faint)));

@@ -131,3 +131,15 @@ fn f_reveals_the_selected_project() {
     let argv: Vec<String> = serde_json::from_value(entry["argv"].clone()).unwrap();
     assert_eq!(argv.last().unwrap(), &h.path().join("alpha").display().to_string(), "{argv:?}");
 }
+
+#[test]
+fn the_top_bar_shows_a_chosen_machine_name() {
+    let h = home();
+    let cfg = h.path().join(".config/hud/config.toml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("[general]\nname = \"workbench\"\n{text}")).unwrap();
+    let s = hud(h.path(), "");
+    let host = hostname::get().unwrap().to_string_lossy().split('.').next().unwrap().to_string();
+    assert!(s.contains("workbench ·"), "{s}");
+    assert!(!s.contains(&host), "the real hostname still shows:\n{s}");
+}
