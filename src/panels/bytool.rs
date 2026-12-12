@@ -38,28 +38,58 @@ pub struct FileEntry {
     pub modified: Option<SystemTime>,
 }
 
+/// Run a NUL-separated listing, keeping at most MAX_FILES paths: it stops
+/// reading (and kills the lister) at the cap or after `timeout`.
+fn list_paths(mut cmd: std::process::Command, timeout: std::time::Duration) -> Result<(Vec<Vec<u8>>, bool), &'static str> {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().map_err(|_| "not a git repo")?;
+    let stdout = child.stdout.take().ok_or("not a git repo")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut paths = vec![];
+        for p in std::io::BufReader::new(stdout).split(0).map_while(Result::ok) {
+            if !p.is_empty() {
+                paths.push(p);
+            }
+            if paths.len() > MAX_FILES {
+                break;
+            }
+        }
+        let _ = tx.send(paths);
+    });
+    let Ok(mut paths) = rx.recv_timeout(timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("git timed out");
+    };
+    let truncated = paths.len() > MAX_FILES;
+    if truncated {
+        let _ = child.kill();
+        paths.truncate(MAX_FILES);
+    }
+    let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+    if !ok && !truncated {
+        return Err("not a git repo");
+    }
+    Ok((paths, truncated))
+}
+
 pub fn scan_files(root: &Path, types: &FileTypes) -> ProjectFiles {
     let mut out = ProjectFiles::default();
     // --no-optional-locks: reading a repo must never rewrite its index.
-    let listed = std::process::Command::new("git")
-        .args(["--no-optional-locks", "-C"])
-        .arg(root)
-        .args(["ls-files", "-co", "--exclude-standard", "-z"])
-        .output();
-    let stdout = match listed {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => {
-            out.note = "not a git repo".into();
+    let mut git = std::process::Command::new("git");
+    git.args(["--no-optional-locks", "-C"]).arg(root).args(["ls-files", "-co", "--exclude-standard", "-z"]);
+    let (paths, truncated) = match list_paths(git, std::time::Duration::from_secs(8)) {
+        Ok(v) => v,
+        Err(why) => {
+            out.note = why.into();
             return out;
         }
     };
-    let mut paths: Vec<&[u8]> = stdout.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
-    if paths.len() > MAX_FILES {
-        out.truncated = true;
-        paths.truncate(MAX_FILES);
-    }
+    out.truncated = truncated;
     for raw in paths {
-        let rel = PathBuf::from(String::from_utf8_lossy(raw).into_owned());
+        let rel = PathBuf::from(String::from_utf8_lossy(&raw).into_owned());
         let Ok(meta) = std::fs::metadata(root.join(&rel)) else { continue };
         let entry = FileEntry { rel, size: meta.len(), modified: meta.modified().ok() };
         let Some(owner) = types.owner(&entry.rel) else {
@@ -433,5 +463,23 @@ mod tests {
         assert_eq!(v.rows(&f).last(), Some(&Row::OtherFile(1)));
         v.move_by(&f, 1);
         assert_eq!(v.activate(&f), Some(("other".into(), PathBuf::from("notes.zzz"))));
+    }
+
+    #[test]
+    fn a_stuck_lister_times_out() {
+        let t = std::time::Instant::now();
+        let mut c = Command::new("sleep");
+        c.arg("5");
+        assert_eq!(list_paths(c, Duration::from_millis(200)).unwrap_err(), "git timed out");
+        assert!(t.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_endless_listing_stops_at_the_cap() {
+        let mut c = Command::new("sh");
+        c.args(["-c", "while :; do printf 'a.rs\\0'; done"]);
+        let (paths, truncated) = list_paths(c, Duration::from_secs(5)).unwrap();
+        assert!(truncated);
+        assert_eq!(paths.len(), MAX_FILES);
     }
 }

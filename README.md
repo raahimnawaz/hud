@@ -224,7 +224,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 62 tests, no KiCad or network required
+./run test           # 71 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
