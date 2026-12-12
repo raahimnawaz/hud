@@ -6,3 +6,4 @@ pub mod systems;
 pub mod term;
 pub mod vitals;
 pub mod machines;
+pub mod bytool;

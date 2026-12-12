@@ -2,6 +2,8 @@
 //! under their main repo. Selecting one shows its checkouts, branches and
 //! what the folder holds.
 
+use crate::core::filetypes::FileTypes;
+use crate::panels::bytool::{scan_files, ProjectFiles};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -57,6 +59,7 @@ pub struct Project {
     pub repos: Vec<RepoState>,
     pub checkout_states: Vec<RepoState>,
     pub branches: Vec<Branch>,
+    pub files: ProjectFiles,
 }
 
 impl Project {
@@ -202,6 +205,7 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
                 repos: vec![],
                 checkout_states: vec![],
                 branches: vec![],
+                files: ProjectFiles::default(),
             }
         })
         .collect();
@@ -224,6 +228,7 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
             repos: vec![],
             checkout_states: vec![],
             branches: vec![],
+            files: ProjectFiles::default(),
         };
         found.retain(|f| f.id != p.id);
         found.push(p);
@@ -238,7 +243,10 @@ pub fn scan(cfg: &Config, target: &Target) -> Vec<Project> {
     let states = par_map(&paths, |p| inspect(p, target));
     let roots: Vec<PathBuf> = projects.iter().map(|p| p.root.clone()).collect();
     let branch_lists = par_map(&roots, |r| branches(r, target));
-    for (p, b) in projects.iter_mut().zip(branch_lists) {
+    let types = FileTypes::from_apps(&cfg.apps);
+    let file_lists = par_map(&roots, |r| scan_files(r, &types));
+    for ((p, b), files) in projects.iter_mut().zip(branch_lists).zip(file_lists) {
+        p.files = files;
         p.repos = p.repo_paths.iter().filter_map(|rp| states.iter().find(|s| &s.path == rp).cloned()).collect();
         p.checkout_states = p.checkouts.iter().filter_map(|rp| states.iter().find(|s| &s.path == rp).cloned()).collect();
         p.branches = b;
