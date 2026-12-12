@@ -185,6 +185,28 @@ paused and `"mode"` says `"observe"`.
 On this Mac, across 20 real projects, `status` takes 0.9 s and the others
 under 0.05 s.
 
+### For agents: an MCP server
+
+`hud mcp` offers the same reads as tools over stdio, so an agent such as
+Claude Code finds them without being told the commands. To add it to
+Claude Code:
+
+```bash
+claude mcp add hud -- ~/hud/target/release/hud mcp
+```
+
+The tools are `list_projects`, `project_files`, `project_bom`, `list_apps`,
+`list_machines`, `list_actions` and `audit_tail` (the last lines of the
+audit log, without the error text, which can quote any path). Each returns
+the same document as the matching JSON command, and any path outside the
+project roots is cut to its file name wherever it appears.
+All of them are reads: an agent can see what hud offers but cannot run any
+of it yet (that is step 4, behind the owner's approval). A burst of calls
+reuses one scan for 5 s. Requests are answered one at a time, so a
+`list_machines` waiting on a slow host holds up the next call. The protocol is written by hand, about 200
+lines, so the binary stays small enough for a stick and needs no async
+runtime.
+
 ---
 
 ## Architecture
@@ -251,7 +273,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 102 tests, no KiCad or network required
+./run test           # 118 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -302,9 +324,9 @@ What is verified:
 - **The rest of portable mode:** Windows and Linux builds, code signing and
   a signed manifest, change with rollback, a measured cold start, and a run
   on a clean VM. See step 10.
-- **Agent access:** files by tool (step 1) and the JSON commands (step 2)
-  are built; the MCP server and agent actions behind the owner's approval
-  (steps 3–4) are designed.
+- **Agent access:** files by tool (step 1), the JSON commands (step 2) and
+  the MCP server (step 3) are built; agent actions behind the owner's
+  approval (step 4) are designed.
 - **The sidecar VM, Nix environments, tmux sessions, drive and board
   management, background jobs.** Planned; see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
@@ -418,7 +440,7 @@ commands that scan once, print JSON and exit: `hud status`, `files`, `bom`,
 Done when: an agent can answer "which projects have uncommitted work, and
 what does motor-driver's BOM need" from these commands alone.
 
-### 3. An MCP server
+### 3. An MCP server (done)
 
 `hud mcp` serves the same reads as MCP tools over stdio, so an agent finds
 them without being told the commands (`claude mcp add hud -- hud mcp`).

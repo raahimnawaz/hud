@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::core::config::Config;
 use crate::core::portable;
-use crate::headless::{document, outside_paths_trimmed, with_header};
+use crate::headless::{document, redact_paths, with_header};
 use crate::panels::projects::discover;
 
 /// Newest first. A client asking for one of these gets it back; any other
@@ -46,9 +46,9 @@ fn tools() -> Value {
         tool("project_bom", "The bill of materials read from a project's KiCad schematic: value, footprint, quantity and references per line, and parts missing a footprint.", project(true), false),
         tool(
             "list_apps",
-            "Installed and running engineering tools (CAD, EDA, simulators, Docker...). Name one app to also run its probes, such as Docker's containers.",
-            json!({ "type": "object", "properties": { "app": { "type": "string", "description": "App id or name; runs that app's probes" } } }),
-            false,
+            "Installed and running engineering tools (CAD, EDA, simulators, Docker...). Name one app to also run its read-only probe commands, such as `docker ps` for Docker's containers; they stay paused in observe mode.",
+            json!({ "type": "object", "properties": { "app": { "type": "string", "description": "App id or name; runs that app's read-only probe commands" } } }),
+            true,
         ),
         tool("list_machines", "The owner's machines from hud's config, ~/.ssh/config and Tailscale, and whether each answers on its SSH port.", none.clone(), true),
         tool("list_actions", "The actions hud offers, with id, danger (SAFE, CAUTION, DESTRUCTIVE) and target machine. Reading only: nothing here runs them.", project(false), false),
@@ -63,7 +63,7 @@ fn tools() -> Value {
 
 struct Server<'a> {
     cfg: &'a Config,
-    cache: HashMap<String, (Instant, Result<Value, String>)>,
+    cache: HashMap<String, (Instant, Value)>,
 }
 
 impl Server<'_> {
@@ -74,6 +74,9 @@ impl Server<'_> {
             // A notification, or a client's own response: nothing to say.
             return None;
         };
+        if !(id.is_string() || id.is_number()) {
+            return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "id must be a string or a number" } }));
+        }
         let params = msg.get("params").cloned().unwrap_or(json!({}));
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
@@ -106,12 +109,15 @@ impl Server<'_> {
             return Err((-32602, format!("unknown tool: {name}")));
         }
         let key = format!("{name} {args}");
-        let fresh = self.cache.get(&key).filter(|(at, _)| at.elapsed() < CACHE_FOR).map(|(_, r)| r.clone());
-        let outcome = match fresh {
-            Some(r) => r,
+        self.cache.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
+        let outcome = match self.cache.get(&key) {
+            Some((_, doc)) => Ok(doc.clone()),
             None => {
                 let r = self.run(name, &args);
-                self.cache.insert(key, (Instant::now(), r.clone()));
+                // Only successes: a project added a moment ago must be found.
+                if let Ok(doc) = &r {
+                    self.cache.insert(key, (Instant::now(), doc.clone()));
+                }
                 r
             }
         };
@@ -141,7 +147,11 @@ impl Server<'_> {
             "audit_tail" => {
                 let n = match args.get("lines") {
                     None | Some(Value::Null) => 20,
-                    Some(v) => v.as_u64().filter(|n| (1..=200).contains(n)).ok_or("lines must be a whole number from 1 to 200")? as usize,
+                    Some(v) => v
+                        .as_u64()
+                        .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0).map(|f| f as u64))
+                        .filter(|n| (1..=200).contains(n))
+                        .ok_or("lines must be a whole number from 1 to 200")? as usize,
                 };
                 Ok(self.audit_tail(n))
             }
@@ -160,6 +170,11 @@ impl Server<'_> {
             .iter()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .map(|mut e| {
+                // Error text can quote any path on the machine; the outcome
+                // and return code say what an agent needs.
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("detail");
+                }
                 trim_paths(&mut e, &roots);
                 e
             })
@@ -170,29 +185,53 @@ impl Server<'_> {
 
 fn trim_paths(v: &mut Value, roots: &[&Path]) {
     match v {
-        Value::String(s) => *s = outside_paths_trimmed(s, roots),
+        Value::String(s) => *s = redact_paths(s, roots),
         Value::Array(a) => a.iter_mut().for_each(|x| trim_paths(x, roots)),
         Value::Object(o) => o.values_mut().for_each(|x| trim_paths(x, roots)),
         _ => {}
     }
 }
 
-/// Serve until stdin closes. stdout carries protocol messages only.
+/// One line from the client, already parsed: a reply, a batch of replies,
+/// or nothing for a notification.
+fn reply(server: &mut Server, line: &[u8]) -> Option<Value> {
+    match serde_json::from_slice::<Value>(line) {
+        Ok(msg @ Value::Object(_)) => server.handle(&msg),
+        // Batches: allowed by the 2025-03-26 revision, harmless elsewhere.
+        Ok(Value::Array(items)) if !items.is_empty() => {
+            let replies: Vec<Value> = items
+                .iter()
+                .filter_map(|m| if m.is_object() { server.handle(m) } else { Some(invalid("expected a JSON-RPC object")) })
+                .collect();
+            (!replies.is_empty()).then_some(Value::Array(replies))
+        }
+        Ok(_) => Some(invalid("expected one JSON-RPC object per line")),
+        Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
+    }
+}
+
+fn invalid(message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": message } })
+}
+
+/// Serve until stdin closes. stdout carries protocol messages only. Requests
+/// are answered one at a time, in order.
 pub fn serve(cfg: &Config) -> i32 {
     let mut server = Server { cfg, cache: HashMap::new() };
-    let stdin = std::io::stdin();
+    let mut input = std::io::stdin().lock();
     let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // Bytes, not str: one bad byte is a parse error, not the end.
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg @ Value::Object(_)) => server.handle(&msg),
-            Ok(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "expected one JSON-RPC object per line" } })),
-            Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
-        };
-        if let Some(r) = reply {
+        if let Some(r) = reply(&mut server, &line) {
             if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
                 break;
             }

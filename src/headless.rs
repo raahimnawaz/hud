@@ -298,26 +298,81 @@ fn machines(cfg: &Config) -> Value {
     json!({ "machines": ms.iter().map(|m| json!({ "name": m.name, "host": m.host, "port": m.port, "source": m.source, "online": m.online })).collect::<Vec<_>>() })
 }
 
-/// `text` with every absolute path outside `roots` cut to its file name.
-pub fn outside_paths_trimmed(text: &str, roots: &[&Path]) -> String {
-    text.split(' ')
-        .map(|w| {
-            let p = Path::new(w);
-            if w.starts_with('/') && !roots.iter().any(|r| p.starts_with(r)) {
-                p.file_name().map_or("…".into(), |n| format!("…/{}", n.to_string_lossy()))
-            } else {
-                w.to_string()
+/// `text` with every path outside `roots` cut to its file name, wherever it
+/// sits: after a space, a quote, `=`, `(` or a newline, ending at a
+/// quote, bracket or `:`. A string that is wholly a path counts as one path,
+/// spaces and all. `..` is resolved before the check, so it cannot climb out
+/// of a root.
+pub fn redact_paths(text: &str, roots: &[&Path]) -> String {
+    if !text.contains('\n') && starts_path(text) {
+        return judge(text.trim_end(), roots);
+    }
+    const BEFORE: &str = " \t\n'\"=(:[,<`{";
+    const AFTER: &str = " \t\n'\"()[]{},:<>;`";
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let at_start = i == 0 || BEFORE.contains(chars[i - 1]);
+        if at_start && starts_path(&chars[i..].iter().collect::<String>()) {
+            // A drive letter's colon belongs to the path.
+            let mut j = i + if chars[i].is_ascii_alphabetic() { 3 } else { 1 };
+            while j < chars.len() && !AFTER.contains(chars[j]) {
+                j += 1;
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+            let mut token: String = chars[i..j].iter().collect();
+            let mut tail = String::new();
+            while token.ends_with('.') {
+                token.pop();
+                tail.push('.');
+            }
+            out.push_str(&judge(&token, roots));
+            out.push_str(&tail);
+            i = j;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn starts_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with('/') || s.starts_with("~/") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+}
+
+/// The path itself if it lies inside a root, else `…/<file name>`.
+fn judge(token: &str, roots: &[&Path]) -> String {
+    let expanded = match token.strip_prefix("~/") {
+        Some(rest) => portable::home().join(rest),
+        None => std::path::PathBuf::from(token),
+    };
+    let mut clean = std::path::PathBuf::new();
+    for c in expanded.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => clean.push(other),
+        }
+    }
+    let windows = token.as_bytes().get(1) == Some(&b':');
+    if !windows && roots.iter().any(|r| clean.starts_with(r)) {
+        return token.to_string();
+    }
+    match token.rsplit(['/', '\\']).find(|p| !p.is_empty()) {
+        Some(name) if name != token => format!("…/{name}"),
+        _ => "…".into(),
+    }
 }
 
 fn command(c: &Command, roots: &[&Path]) -> Value {
     json!({
         "id": c.id,
         "title": c.title,
-        "subtitle": outside_paths_trimmed(&c.subtitle, roots),
+        "subtitle": redact_paths(&c.subtitle, roots),
         "danger": c.action.danger.name(),
         "target": c.action.target.clone().unwrap_or_else(|| "local".into()),
         "tags": c.tags,
@@ -347,4 +402,38 @@ fn actions(cfg: &Config, project: Option<&Project>) -> Value {
         doc["project"] = project_head(p);
     }
     doc
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn r(text: &str) -> String {
+        let root = PathBuf::from("/home/me/rover");
+        redact_paths(text, &[root.as_path()])
+    }
+
+    #[test]
+    fn paths_outside_the_roots_are_cut_to_their_file_name() {
+        assert_eq!(r("open /Applications/Foo.app"), "open …/Foo.app");
+        assert_eq!(r("error\n/opt/secret/a.c:3: bad"), "error\n…/a.c:3: bad");
+        assert_eq!(r("--file=/opt/secret/Makefile"), "--file=…/Makefile");
+        assert_eq!(r("cd '/opt/q/x' && ls"), "cd '…/x' && ls");
+        assert_eq!(r("(/opt/paren/b)"), "(…/b)");
+        assert_eq!(r("see ~/private/notes.txt"), "see …/notes.txt");
+        assert_eq!(r(r"C:\Users\me\secret.txt"), "…/secret.txt");
+    }
+
+    #[test]
+    fn a_whole_string_path_with_spaces_is_one_path() {
+        assert_eq!(r("/opt/sp ace/dir/f"), "…/f");
+    }
+
+    #[test]
+    fn paths_inside_a_root_stay_and_dot_dot_cannot_escape() {
+        assert_eq!(r("open /home/me/rover/board.kicad_sch"), "open /home/me/rover/board.kicad_sch");
+        assert_eq!(r("/home/me/rover/../../etc/passwd"), "…/passwd");
+        assert_eq!(r("no paths here: 3/4 done"), "no paths here: 3/4 done");
+    }
 }

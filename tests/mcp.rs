@@ -200,7 +200,7 @@ fn audit_tail_returns_recent_lines_without_outside_paths() {
     let lines = [
         json!({ "action": "old", "argv": ["true"], "outcome": "done" }),
         json!({ "action": "Launch FOO", "argv": ["open", "/Applications/Foo.app"], "outcome": "done" }),
-        json!({ "action": "Reveal", "argv": ["open", root], "outcome": "blocked: observe mode" }),
+        json!({ "action": "Reveal", "argv": ["open", root], "outcome": "failed", "returncode": 1, "detail": "error\n/opt/secret/a.c:3: bad" }),
     ];
     std::fs::write(&log, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
     let mut s = Server::start(h.path(), &[]);
@@ -209,6 +209,8 @@ fn audit_tail_returns_recent_lines_without_outside_paths() {
     assert_eq!(entries.len(), 2, "{v}");
     assert_eq!(entries[0]["argv"], json!(["open", "…/Foo.app"]));
     assert_eq!(entries[1]["argv"], json!(["open", root]));
+    assert!(entries[1].get("detail").is_none(), "error text can quote any path: {v}");
+    assert_eq!(entries[1]["returncode"], 1);
     assert_eq!(s.tool("audit_tail", json!({}))["entries"].as_array().unwrap().len(), 3);
 }
 
@@ -252,4 +254,55 @@ fn observe_mode_is_reported_and_probes_stay_paused() {
     assert_eq!(v["mode"], "observe");
     assert_eq!(v["apps"][0]["probes"][0]["note"], "paused in observe mode", "{v}");
     assert_eq!(s.tool("list_projects", json!({}))["mode"], "observe");
+}
+
+#[test]
+fn invalid_utf8_is_a_parse_error_not_the_end() {
+    let h = home();
+    let mut s = Server::start(h.path(), &[]);
+    s.stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\",\"x\":\"\xff\"}\n").unwrap();
+    s.stdin.flush().unwrap();
+    assert_eq!(s.recv()["error"]["code"], -32700);
+    assert_eq!(s.call("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn ids_must_be_strings_or_numbers() {
+    let h = home();
+    let mut s = Server::start(h.path(), &[]);
+    for bad in [json!(null), json!({ "a": 1 })] {
+        s.send_raw(&json!({ "jsonrpc": "2.0", "id": bad, "method": "ping" }).to_string());
+        let r = s.recv();
+        assert_eq!(r["error"]["code"], -32600, "{r}");
+        assert_eq!(r["id"], Value::Null);
+    }
+    s.send_raw(&json!({ "jsonrpc": "2.0", "id": "abc", "method": "ping" }).to_string());
+    assert_eq!(s.recv()["id"], "abc");
+}
+
+#[test]
+fn a_batch_gets_a_batch_of_replies() {
+    let h = home();
+    let mut s = Server::start(h.path(), &[]);
+    s.send_raw(&json!([
+        { "jsonrpc": "2.0", "id": 1, "method": "ping" },
+        { "jsonrpc": "2.0", "method": "notifications/initialized" },
+        { "jsonrpc": "2.0", "id": 2, "method": "ping" }
+    ]).to_string());
+    let r = s.recv();
+    let ids: Vec<&Value> = r.as_array().expect("an array").iter().map(|x| &x["id"]).collect();
+    assert_eq!(ids, [&json!(1), &json!(2)]);
+}
+
+#[test]
+fn errors_are_not_cached_and_whole_floats_count_as_integers() {
+    let h = home();
+    let mut s = Server::start(h.path(), &[]);
+    let r = s.call("tools/call", json!({ "name": "project_files", "arguments": { "project": "later" } }));
+    assert_eq!(r["result"]["isError"], true);
+    let repo = h.path().join("later");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    assert_eq!(s.tool("project_files", json!({ "project": "later" }))["project"]["id"], "later");
+    assert_eq!(s.tool("audit_tail", json!({ "lines": 2.0 }))["entries"], json!([]));
 }
