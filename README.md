@@ -87,6 +87,44 @@ pseudo-terminal: colours, full-screen programs and scrollback
 leaves. On a stick in observe mode it waits for the unlock, it skips the
 host's shell startup files, and it keeps its history on the stick.
 
+### Jobs that outlive hud
+
+Projects in `projects.yaml` can name jobs:
+
+```yaml
+- id: rover
+  root: ~/rover
+  jobs:
+    - {name: build, run: [cargo, build, --release]}
+    - {name: sim, run: [./sim.sh], target: workstation, dir: ~/rover}
+```
+
+**Start build · rover** in the palette runs the job in a tmux session on its
+target (this machine, or a host from `config.toml`), so it keeps running
+after hud quits. Press `4` for the JOBS tab: every job hud started, here and
+on your hosts, with its state, age and its last lines of output, read with
+`tmux capture-pane` without attaching. Enter attaches in a real terminal
+(`ssh -t` for a remote job), `d` detaches whoever is attached, `x` stops it
+(`CAUTION`, so it asks). A restarted hud finds the jobs again. A finished
+job keeps its output and exit status until you start it again or clear it.
+
+When a job ends while hud is open, hud says so (`build · rover failed ·
+exit 3`) and posts a desktop notification; `[jobs] notify = false` keeps the
+notification off. Progress that a job prints (`45%`, `3/10`) shows as a bar
+in its row. **Cancel** is a word for Stop on a running job, so `:cancel
+build` finds it.
+
+On a machine without tmux (a borrowed one, a stick), local jobs run under
+hud's own small runner instead: a detached watcher that keeps the output in
+a log and the exit status in a file under hud's state folder, and is listed,
+followed (`tail -f`) and stopped the same way. Unix only; on Windows, local
+jobs need tmux.
+
+With three jobs running, `hud sessions --json` takes a median 22 ms (debug
+build) and one `tmux list-sessions` 4.2 ms. hud reaches a host for its jobs
+only while it is online and a job targets it, it has sessions, or the JOBS
+tab is open.
+
 ### Your machines on the sphere
 
 hud's own hosts, the hosts in `~/.ssh/config` and running Tailscale peers
@@ -177,6 +215,7 @@ hud bom motor --json           # the KiCad BOM: lines, quantities, missing footp
 hud apps --json                # installed and running tools
 hud apps docker --json         # one tool, with its probes (containers, images, ...)
 hud machines --json            # your machines and whether they answer
+hud sessions --json            # jobs running in tmux, here and on your hosts
 hud actions rover --json       # what hud can do for rover: id, danger, target
 ```
 
@@ -325,7 +364,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 150 tests, no KiCad or network required
+./run test           # 182 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -381,8 +420,11 @@ What is verified:
 - **Agent access:** files by tool (step 1), the JSON commands (step 2) and
   the MCP server (step 3) are built; agent actions behind the owner's
   approval (step 4) are built.
-- **The sidecar VM, Nix environments, tmux sessions, drive and board
-  management, background jobs.** Planned; see Next steps.
+- **Jobs** (steps 7 and 8) run against tmux 3.8 on this Mac and a throwaway
+  sshd in the tests. They have not yet run on the reference workstation
+  (tmux 3.4 in WSL), which shut itself down each time it was tried.
+- **The sidecar VM, Nix environments, tmux layouts, drive and board
+  management.** Planned; see Next steps.
 
 ---
 
@@ -558,7 +600,12 @@ port, which is worse security for more work. For portable mode this is the
 fallback when a machine allows nothing to run locally: the stick only
 carries the way home.
 
-### 7. Project environments and persistent sessions
+### 7. Project environments and persistent sessions (sessions done)
+
+**Environments** and **Layouts** wait on Nix, which needs installing on the
+workstation (it asks for the owner's password) or the sidecar (step 12).
+**Sessions** are built, as described below and under
+[Jobs that outlive hud](#jobs-that-outlive-hud).
 
 **Environments.** The projects panel already reads capabilities off disk;
 `flake.nix` becomes one. Such a project gets **Enter environment**, which
@@ -566,21 +613,49 @@ runs `nix develop` on the chosen target (sidecar or workstation), pinned by
 its `flake.lock`. Projects without a flake keep working as today.
 
 **Sessions.** Every job hud starts on a target is a tmux session named
-`hud·<project>·<job>`. hud lists them in a panel from `tmux ls -F`, shows
+`hud-<project>-<job>-<hash>`: tmux turns `·`, `.` and `:` in a name into
+`_`, so the names are plain ASCII, and the four hex digits of a hash keep
+`a-b`/`c` and `a`/`b-c` apart. hud lists them in the JOBS tab from `tmux ls
+-F` (fields split by `|~|`, because tmux 3.8 prints a tab as `_`), shows
 each one's last lines from `tmux capture-pane` without attaching, and offers
 **Attach** (a real terminal running `ssh -t <target> tmux attach -t …`),
 **Detach** and **Stop** (`CAUTION`). Restarting hud finds the sessions still
-running and picks them up again.
+running and picks them up again. `remain-on-exit` keeps a finished job's
+pane, so its output and exit status stay readable. Starting a job that is
+already running leaves it alone.
+
+Built and tested: a job keeps running after hud exits and a new hud picks it
+up with its output; a finished job keeps its exit status; Stop asks first;
+the same works on a remote host over the test sshd; agents see the job
+actions but cannot run them unapproved. One thing found on the way: on a Mac
+used as a remote host, `ssh host tmux` does not find Homebrew's tmux,
+because `/opt/homebrew/bin` is not on the PATH a non-login ssh command gets.
+hud says so instead of reporting no jobs. Not yet done: a run on the
+reference workstation.
 
 **Layouts.** **Engage** on a project with a flake builds one tmux window inside
 that environment, split into editor, build, serial monitor and logs, from a
 per-project layout in `projects.yaml` with a sensible default.
 
 Done when: a build started from hud keeps running after hud quits, hud
-reattaches to it on restart and shows its output, and Engage produces the
-same layout on the sidecar and on the workstation.
+reattaches to it on restart and shows its output (done, on this Mac and the
+test sshd), and Engage produces the same layout on the sidecar and on the
+workstation (with step 12).
 
-### 8. Background jobs and notifications
+### 8. Background jobs and notifications (done)
+
+Built: the announcement and desktop notification when a job ends
+(`osascript` on a Mac, `notify-send` on Linux), progress read from the
+output, cancel from the palette, and the runner for machines without tmux.
+The runner's watcher holds a lock on the job's folder for as long as it
+lives, and a job counts as running only while that lock is held: a pid on
+its own can outlive its process and name someone else's program later, and
+hud must never signal that. Stop ends the job's whole process group, with
+KILL after 3 s for a job that ignores TERM. Two starts at once leave one
+job. The tests cover each of these, including a stale job folder whose pid
+now belongs to an unrelated process (left untouched) and a run with no tmux
+on the PATH. Drive copies and flashing (steps 9 and 10) are not built yet;
+they will run as jobs. What this step was planned as:
 
 On the sidecar and remote targets, jobs are the tmux sessions from step 7,
 which already persist; this step adds what tmux does not: progress where it
@@ -721,7 +796,9 @@ run to several GB, so a stick holding a few projects wants 64 GB or more.
 Done when: on this Mac and on a Linux box, hud starts the sidecar in under
 5 s, lists it as a target, runs a build there as a job, and passes a USB
 serial device through to it; rebuilding the image from the same commit gives
-the same store paths.
+the same store paths. Step 7's environments and layouts are checked here
+too: Enter environment and Engage on a flake project give the same result
+on the sidecar and on the workstation.
 
 ### 13. Remote GPU telemetry
 
@@ -823,7 +900,8 @@ rules:
 | `ctrl+p` or `:` | command palette: everything lives here |
 | `enter` | the palette, narrowed to the selected project or app |
 | `tab` | move between projects, the pane and systems |
-| `1` `2` `3` | the pane: detail, files, terminal (also F1–F3, or alt+1–3) |
+| `1` `2` `3` `4` | the pane: detail, files, terminal, jobs (also alt+1–4; F1–F3) |
+| `x` `d` | in jobs: stop (asks first), detach |
 | `v` | in files: by tool, or the folder grid |
 | `e` `c` `f` | the selected project: engage, open in VS Code, reveal in Finder |
 | `u` | jump to the next project with uncommitted work |
