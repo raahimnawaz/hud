@@ -20,6 +20,8 @@ pub enum State {
     Action,
     Error,
     PowerArmed,
+    /// An agent's action running: the action pulse, in magenta.
+    Agent,
 }
 
 struct Params {
@@ -36,6 +38,7 @@ fn params(s: State) -> Params {
         State::Polling => Params { spin: 1.6, scale: 1.03, jitter: 0.0, color: None, wobble: 0.0 },
         State::Action => Params { spin: 0.9, scale: 1.0, jitter: 0.0, color: None, wobble: 0.0 },
         State::Error => Params { spin: 0.45, scale: 0.97, jitter: 0.9, color: Some(rgb(0xff4d4d)), wobble: 0.22 },
+        State::Agent => Params { spin: 0.9, scale: 1.0, jitter: 0.0, color: Some(rgb(0xff5fd2)), wobble: 0.0 },
         State::PowerArmed => Params { spin: 3.4, scale: 0.82, jitter: 0.35, color: Some(rgb(0xff2222)), wobble: 0.0 },
     }
 }
@@ -114,7 +117,7 @@ impl Sphere {
     }
 
     pub fn set_state(&mut self, s: State) {
-        if s == State::Action && self.state != State::Action {
+        if matches!(s, State::Action | State::Agent) && self.state != s {
             self.pulse = 0.001;
         }
         self.state = s;

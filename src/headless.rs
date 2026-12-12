@@ -396,22 +396,26 @@ fn command(c: &Command, roots: &[&Path]) -> Value {
 /// The actions hud offers, as the palette lists them. With a project, only
 /// that project's own. No argv: it names install paths and system binaries
 /// outside the project roots, and an agent acts by id.
+/// Every action hud offers on this machine, as the window would list them.
+pub fn offered(cfg: &Config) -> Vec<Command> {
+    let projects = discover(cfg);
+    let mut out = ProjectsPanel { projects, ..Default::default() }.commands();
+    let mut sys = SystemsPanel::new(cfg);
+    sys.refresh();
+    out.extend(sys.commands());
+    // Remote hosts are not probed here, so only this machine's.
+    out.extend(power_commands(&BTreeMap::from([("local".to_string(), Target::local())])));
+    App::unique(out)
+}
+
 fn actions(cfg: &Config, project: Option<&Project>) -> Value {
     let projects = discover(cfg);
     let roots: Vec<&Path> = projects.iter().map(|p| p.root.as_path()).collect();
     let cmds = match project {
-        Some(p) => ProjectsPanel { projects: vec![p.clone()], ..Default::default() }.commands(),
-        None => {
-            let mut out = ProjectsPanel { projects: projects.clone(), ..Default::default() }.commands();
-            let mut sys = SystemsPanel::new(cfg);
-            sys.refresh();
-            out.extend(sys.commands());
-            // Remote hosts are not probed here, so only this machine's.
-            out.extend(power_commands(&BTreeMap::from([("local".to_string(), Target::local())])));
-            out
-        }
+        Some(p) => App::unique(ProjectsPanel { projects: vec![p.clone()], ..Default::default() }.commands()),
+        None => offered(cfg),
     };
-    let mut doc = json!({ "actions": App::unique(cmds).iter().map(|c| command(c, &roots)).collect::<Vec<_>>() });
+    let mut doc = json!({ "actions": cmds.iter().map(|c| command(c, &roots)).collect::<Vec<_>>() });
     if let Some(p) = project {
         doc["project"] = project_head(p);
     }

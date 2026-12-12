@@ -473,7 +473,7 @@ impl SystemsPanel {
                         id: format!("systems.{}.{}", a.id, s(extra, "key").unwrap_or_else(|| "x".into())),
                         title: format!("{}: {}", a.name, title),
                         subtitle: av.join(" ").chars().take(60).collect(),
-                        action: Action::from_vec(title, av, Danger::Safe).detached(),
+                        action: Action::from_vec(title, av, Danger::parse(s(extra, "danger").as_deref())).detached(),
                         tags: vec!["app".into(), a.id.clone()],
                     });
                 }

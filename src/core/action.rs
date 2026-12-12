@@ -22,6 +22,15 @@ impl Danger {
             Danger::Destructive => "DESTRUCTIVE",
         }
     }
+
+    /// From an apps.yaml `danger:` value; anything unrecognised is SAFE.
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(str::to_ascii_lowercase).as_deref() {
+            Some("caution") => Danger::Caution,
+            Some("destructive") => Danger::Destructive,
+            _ => Danger::Safe,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +54,8 @@ pub struct Action {
     pub is_power: bool,
     /// Key into the target registry; None means this machine.
     pub target: Option<String>,
+    /// Asked for by an agent through `hud mcp`, not by the owner's keys.
+    pub agent: bool,
 }
 
 impl Action {
@@ -56,11 +67,12 @@ impl Action {
             detach: false,
             is_power: false,
             target: None,
+            agent: false,
         }
     }
 
     pub fn from_vec(title: impl Into<String>, argv: Vec<String>, danger: Danger) -> Self {
-        Action { title: title.into(), argv, danger, detach: false, is_power: false, target: None }
+        Action { title: title.into(), argv, danger, detach: false, is_power: false, target: None, agent: false }
     }
 
     pub fn detached(mut self) -> Self {

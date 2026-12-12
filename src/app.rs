@@ -14,6 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 
+use serde_json::{json, Value};
+
+use crate::agent;
 use crate::core::action::{Action, Command, Completed, Danger, PowerOp};
 use crate::core::audit::AuditLog;
 use crate::core::config::Config;
@@ -57,7 +60,9 @@ fn wait_for_turn(rx: &std::sync::mpsc::Receiver<()>, interval: Duration) -> bool
 pub enum Msg {
     Projects(Vec<Project>),
     Systems(Vec<SysApp>),
-    Done { action: Action, target: String, result: Result<Completed, String> },
+    /// `reply` is set when an agent asked: it hears the outcome.
+    Done { action: Action, target: String, result: Result<Completed, String>, reply: Option<Sender<Value>> },
+    Agent(agent::Request),
     Vitals(Vitals),
     Machines(Vec<Machine>),
 }
@@ -84,9 +89,16 @@ enum After {
 }
 
 enum Modal {
-    Confirm { action: Action, gate: Gate, input: String },
+    /// `agent` is set when the request came from an agent.
+    Confirm { action: Action, gate: Gate, input: String, agent: Option<Waiting> },
     Unlock { action: Action, then: After, input: String },
     Palette { query: String, sel: usize },
+}
+
+/// An agent waiting on the owner's answer.
+struct Waiting {
+    reply: Sender<Value>,
+    since: Instant,
 }
 
 struct Notice {
@@ -142,6 +154,10 @@ pub struct App {
     pub quit: bool,
     started: Instant,
     areas: Areas,
+    /// Agent requests waiting for the screen to be free.
+    agent_queue: VecDeque<agent::Request>,
+    /// Holds the agent socket open; dropping it removes the socket.
+    _agent_socket: Option<agent::Listening>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -182,6 +198,7 @@ pub fn power_commands(targets: &BTreeMap<String, Target>) -> Vec<Command> {
 impl App {
     pub fn new(cfg: Config) -> App {
         let (tx, rx) = channel();
+        let agent_socket = agent::listen(tx.clone(), Msg::Agent);
         let stick = portable::active().cloned();
         let machine = portable::machine_name();
         let machine_id = portable::machine_id();
@@ -248,6 +265,8 @@ impl App {
             running: 0,
             quit: false,
             started: Instant::now(),
+            agent_queue: VecDeque::new(),
+            _agent_socket: agent_socket,
             areas: Areas::default(),
             cfg,
         };
@@ -355,7 +374,8 @@ impl App {
                     self.systems.absorb(a);
                     self.pending = self.pending.saturating_sub(1);
                 }
-                Msg::Done { action, target, result } => self.finish(action, &target, result),
+                Msg::Done { action, target, result, reply } => self.finish(action, &target, result, reply),
+                Msg::Agent(r) => self.agent_queue.push_back(r),
                 Msg::Vitals(v) => self.vitals = v,
                 Msg::Machines(m) => {
                     self.sphere.markers = m
@@ -373,6 +393,7 @@ impl App {
         if self.pending == 0 && self.sphere.state() == SphereState::Polling {
             self.sphere.set_state(SphereState::Idle);
         }
+        self.serve_agents();
         *self.inspect_id.lock().unwrap() = self.systems.selected_id();
         if self.window_focused {
             self.sphere.tick(dt);
@@ -456,26 +477,86 @@ impl App {
                 if action.danger == Danger::Destructive {
                     self.sphere.set_state(SphereState::PowerArmed);
                 }
-                self.modal = Some(Modal::Confirm { action, gate, input: String::new() });
+                self.modal = Some(Modal::Confirm { action, gate, input: String::new(), agent: None });
             }
         }
     }
 
+    fn target_label(&self, action: &Action) -> String {
+        self.targets.get(&Self::target_key(action)).map(|t| t.label()).unwrap_or_default()
+    }
+
+    /// Take the next agent request once the screen is free: look its id up
+    /// in this window's own list, then run it or put it to the owner. Also
+    /// lapses a request the owner left unanswered.
+    fn serve_agents(&mut self) {
+        let limit = Duration::from_secs(self.cfg.agent_timeout);
+        if matches!(&self.modal, Some(Modal::Confirm { agent: Some(w), .. }) if w.since.elapsed() >= limit) {
+            if let Some(Modal::Confirm { action, agent: Some(w), .. }) = self.modal.take() {
+                self.audit.record(&action, &self.target_label(&action), "timed out", None, "");
+                let _ = w.reply.send(json!({ "outcome": "timed out", "message": format!("the owner did not answer within {} s; nothing ran", self.cfg.agent_timeout) }));
+                self.sphere.set_state(SphereState::Idle);
+                self.notify(format!("Agent request lapsed: {}", action.title), true);
+            }
+        }
+        // Wait for the first scans so the list holds the apps, but not for ever.
+        if self.modal.is_some() || (!self.scans_done() && self.started.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        let Some(req) = self.agent_queue.pop_front() else { return };
+        let Some(cmd) = self.unique_commands().into_iter().find(|c| c.id == req.id) else {
+            let _ = req.reply.send(json!({ "outcome": "refused", "message": format!("this hud window offers no action {}", req.id) }));
+            return;
+        };
+        let mut action = cmd.action;
+        action.agent = true;
+        let target = self.target_label(&action);
+        if self.observe {
+            self.audit.record(&action, &target, "blocked: observe mode", None, "");
+            let _ = req.reply.send(json!({ "outcome": "blocked", "message": "hud is in observe mode on this machine; nothing runs until the owner unlocks it" }));
+            return;
+        }
+        if !agent::needs_owner(&action, &self.cfg) {
+            self.notify(format!("Agent ran {}", action.title), false);
+            self.run_with(action, Some(req.reply));
+            return;
+        }
+        // The owner's own gate, and at least a keypress even for SAFE.
+        let gate = match self.targets.get(&Self::target_key(&action)).map(|t| gate_for(action.danger, t)) {
+            Some(Gate::None) | None => Gate::Keypress,
+            Some(g) => g,
+        };
+        if action.danger == Danger::Destructive {
+            self.sphere.set_state(SphereState::PowerArmed);
+        }
+        self.modal = Some(Modal::Confirm { action, gate, input: String::new(), agent: Some(Waiting { reply: req.reply, since: Instant::now() }) });
+    }
+
     fn run(&mut self, action: Action) {
+        self.run_with(action, None);
+    }
+
+    fn run_with(&mut self, action: Action, reply: Option<Sender<Value>>) {
         self.running += 1;
-        self.sphere.set_state(SphereState::Action);
+        self.sphere.set_state(if action.agent { SphereState::Agent } else { SphereState::Action });
         let key = Self::target_key(&action);
         let mut target = self.targets.get(&key).cloned().unwrap_or_else(Target::local);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let label = target.label();
             let result = run_action(&action, &mut target).map_err(|RunError::PowerDenied(m)| m);
-            let _ = tx.send(Msg::Done { action, target: label, result });
+            let _ = tx.send(Msg::Done { action, target: label, result, reply });
         });
     }
 
-    fn finish(&mut self, action: Action, target: &str, result: Result<Completed, String>) {
+    fn finish(&mut self, action: Action, target: &str, result: Result<Completed, String>, reply: Option<Sender<Value>>) {
         self.running = self.running.saturating_sub(1);
+        if let Some(r) = reply {
+            let _ = r.send(match &result {
+                Err(denied) => json!({ "outcome": "refused", "message": denied }),
+                Ok(c) => json!({ "outcome": if c.ok() { "done" } else { "failed" }, "returncode": c.code }),
+            });
+        }
         match result {
             Err(denied) => {
                 self.audit.record(&action, target, "denied", None, &denied);
@@ -825,31 +906,34 @@ impl App {
                 }
                 _ => self.modal = Some(Modal::Palette { query, sel }),
             },
-            Modal::Confirm { action, gate, mut input } => {
-                let target = self.targets.get(&Self::target_key(&action)).map(|t| t.label()).unwrap_or_default();
+            Modal::Confirm { action, gate, mut input, agent } => {
+                let target = self.target_label(&action);
                 match (&gate, k.code) {
                     (_, KeyCode::Esc) => {
                         self.audit.record(&action, &target, "cancelled", None, "");
                         self.sphere.set_state(SphereState::Idle);
+                        if let Some(w) = agent {
+                            let _ = w.reply.send(json!({ "outcome": "denied", "message": "the owner said no; nothing ran" }));
+                        }
                         self.notify("Cancelled", false);
                     }
                     (Gate::Keypress, KeyCode::Char('y')) => {
                         self.sphere.set_state(SphereState::Idle);
-                        self.run(action);
+                        self.run_with(action, agent.map(|w| w.reply));
                     }
                     (Gate::Type(phrase), KeyCode::Enter) if input.trim() == phrase => {
                         self.sphere.set_state(SphereState::Idle);
-                        self.run(action);
+                        self.run_with(action, agent.map(|w| w.reply));
                     }
                     (Gate::Type(_), KeyCode::Backspace) => {
                         input.pop();
-                        self.modal = Some(Modal::Confirm { action, gate, input });
+                        self.modal = Some(Modal::Confirm { action, gate, input, agent });
                     }
                     (Gate::Type(_), KeyCode::Char(c)) => {
                         input.push(c);
-                        self.modal = Some(Modal::Confirm { action, gate, input });
+                        self.modal = Some(Modal::Confirm { action, gate, input, agent });
                     }
-                    _ => self.modal = Some(Modal::Confirm { action, gate, input }),
+                    _ => self.modal = Some(Modal::Confirm { action, gate, input, agent }),
                 }
             }
             Modal::Unlock { action, then, mut input } => match k.code {
@@ -1187,22 +1271,34 @@ impl App {
                 }
                 Paragraph::new(lines).render(inner, f.buffer_mut());
             }
-            Modal::Confirm { action, gate, input } => {
-                let target = self.targets.get(&Self::target_key(action)).map(|t| t.label()).unwrap_or_default();
-                let caution = action.danger == Danger::Caution;
-                let colour = if caution { t.warning } else { t.error };
-                let r = Self::centred(area, 64, 11);
+            Modal::Confirm { action, gate, input, agent } => {
+                let target = self.target_label(action);
+                let caution = action.danger != Danger::Destructive;
+                // An agent's request is magenta in every theme, so it cannot
+                // pass for the owner's own confirm.
+                let colour = if agent.is_some() { crate::ui::theme::rgb(0xff5fd2) } else if caution { t.warning } else { t.error };
+                let r = Self::centred(area, 72, if agent.is_some() { 16 } else { 11 });
                 f.render_widget(Clear, r);
                 let block = Block::default().borders(Borders::ALL).border_type(ratatui::widgets::BorderType::Thick).border_style(Style::new().fg(colour)).style(Style::new().bg(t.surface));
                 let inner = block.inner(r).inner(ratatui::layout::Margin::new(2, 1));
                 f.render_widget(block, r);
+                let heading = match (agent, caution) {
+                    (Some(_), _) => format!("AGENT REQUEST · {}", action.danger.name()),
+                    (None, true) => "CONFIRM".into(),
+                    (None, false) => "⚠  DESTRUCTIVE ACTION".into(),
+                };
                 let mut lines = vec![
-                    Line::styled(if caution { "CONFIRM" } else { "⚠  DESTRUCTIVE ACTION" }, Style::new().fg(colour).add_modifier(Modifier::BOLD)),
+                    Line::styled(heading, Style::new().fg(colour).add_modifier(Modifier::BOLD)),
                     Line::raw(""),
                     Line::styled(action.title.clone(), bold),
                     Line::styled(format!("Target: {target}"), bold),
-                    Line::raw(""),
                 ];
+                if let Some(w) = agent {
+                    lines.push(Line::from(vec![Span::styled("$ ", Style::new().fg(colour)), Span::raw(action.argv.join(" "))]));
+                    let left = self.cfg.agent_timeout.saturating_sub(w.since.elapsed().as_secs());
+                    lines.push(Line::styled(format!("An agent asked for this through hud mcp. It lapses in {left} s."), dim));
+                }
+                lines.push(Line::raw(""));
                 match gate {
                     Gate::Type(phrase) => {
                         lines.push(Line::from(vec![Span::styled("Type ", dim), Span::styled(phrase.clone(), bold), Span::styled(" and press enter. This cannot be undone.", dim)]));

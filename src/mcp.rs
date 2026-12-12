@@ -2,7 +2,9 @@
 //! Claude Code can read what hud reads. Newline-delimited JSON-RPC 2.0:
 //! `initialize`, `ping`, `tools/list` and `tools/call`. Written by hand
 //! rather than with an SDK, to keep the binary small and free of an async
-//! runtime. Every tool is a read; nothing here runs an action.
+//! runtime. Every tool is a read except run_action, which runs only an
+//! action hud offers, by id, and puts CAUTION and DESTRUCTIVE ones to the
+//! owner in the open hud window (see agent.rs).
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -11,9 +13,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::agent::{self, Asked};
+use crate::core::audit::AuditLog;
 use crate::core::config::Config;
 use crate::core::portable;
-use crate::headless::{document, redact_paths, with_header};
+use crate::core::target::{run_action, RunError, Target};
+use crate::headless::{document, offered, redact_paths, with_header};
 use crate::panels::projects::discover;
 
 /// Newest first. A client asking for one of these gets it back; any other
@@ -57,6 +62,12 @@ fn tools() -> Value {
         ),
         tool("list_machines", "The owner's machines from hud's config, ~/.ssh/config and Tailscale, and whether each answers on its SSH port.", none.clone(), true),
         tool("list_actions", "The actions hud offers, with id, danger (SAFE, CAUTION, DESTRUCTIVE) and target machine. Reading only: nothing here runs them.", project(false), false),
+        json!({
+            "name": "run_action",
+            "description": "Run one action hud offers, by its id from list_actions. SAFE actions run at once. CAUTION and DESTRUCTIVE ones wait for the owner to approve them in the open hud window and are refused when no window is open; the owner can also make SAFE ones wait. Observe mode refuses everything. Every call is in the audit log as the agent's. Returns the outcome: done, failed, denied, timed out, refused or blocked.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string", "description": "An action id from list_actions, exactly" } }, "required": ["id"] },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+        }),
         tool(
             "audit_tail",
             "The most recent lines of hud's audit log: every action hud was asked to run and its outcome.",
@@ -112,6 +123,9 @@ impl Server<'_> {
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
         if !tools().as_array().unwrap().iter().any(|t| t["name"] == name) {
             return Err((-32602, format!("unknown tool: {name}")));
+        }
+        if name == "run_action" {
+            return Ok(self.run_action(&args));
         }
         let key = format!("{name} {args}");
         self.cache.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
@@ -171,6 +185,65 @@ impl Server<'_> {
         }
     }
 
+    /// One agent action, start to finish. Never cached: each call is a
+    /// request, and afterwards the reads are stale, so the cache is emptied.
+    fn run_action(&mut self, args: &Value) -> Value {
+        let id = match args.get("id").and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => id.to_string(),
+            _ => return tool_error("id is required: an action id from list_actions".into()),
+        };
+        let Some(cmd) = offered(self.cfg).into_iter().find(|c| c.id == id) else {
+            return tool_error(format!("hud offers no action {id:?}; list_actions gives the ids"));
+        };
+        self.cache.clear();
+        let mut action = cmd.action;
+        action.agent = true;
+        let audit = AuditLog::new(None);
+        let mut target = Target::local();
+        let here = target.label();
+        let outcome = if portable::observing() {
+            audit.record(&action, &here, "blocked: observe mode", None, "");
+            json!({ "outcome": "blocked", "message": "hud is in observe mode on this machine; nothing runs until the owner unlocks it" })
+        } else {
+            match agent::ask_window(&id, self.cfg) {
+                Asked::Answered(v) => v,
+                Asked::Closed => {
+                    audit.record(&action, &here, "refused: the hud window closed before answering", None, "");
+                    json!({ "outcome": "refused", "message": "the hud window closed before answering; nothing ran" })
+                }
+                Asked::NoWindow if agent::needs_owner(&action, self.cfg) => {
+                    audit.record(&action, &here, "refused: no hud window open for approval", None, "");
+                    json!({ "outcome": "refused", "message": format!("this {} action needs the owner's approval in an open hud window, and none is open", action.danger.name()) })
+                }
+                Asked::NoWindow => match run_action(&action, &mut target) {
+                    Ok(c) => {
+                        audit.record(&action, &here, if c.ok() { "done" } else { "failed" }, Some(c.code), "");
+                        json!({ "outcome": if c.ok() { "done" } else { "failed" }, "returncode": c.code })
+                    }
+                    Err(RunError::PowerDenied(m)) => {
+                        audit.record(&action, &here, "denied", None, &m);
+                        json!({ "outcome": "refused", "message": m })
+                    }
+                },
+            }
+        };
+        let projects = discover(self.cfg);
+        let roots: Vec<&Path> = projects.iter().map(|p| p.root.as_path()).collect();
+        let mut doc = with_header(json!({ "id": id, "title": action.title, "danger": action.danger.name() }));
+        if let (Some(d), Some(o)) = (doc.as_object_mut(), outcome.as_object()) {
+            for (k, v) in o {
+                d.insert(k.clone(), v.clone());
+            }
+        }
+        trim_paths(&mut doc, &roots);
+        let ok = doc["outcome"] == "done";
+        let text = match doc.get("message").and_then(Value::as_str) {
+            Some(m) => format!("{}: {m}", doc["outcome"].as_str().unwrap_or("?")),
+            None => doc["outcome"].as_str().unwrap_or("?").to_string(),
+        };
+        json!({ "content": [{ "type": "text", "text": text }], "structuredContent": doc, "isError": !ok })
+    }
+
     /// The last `n` audit lines, with any path outside the project roots
     /// cut to its file name, as everywhere else an agent reads.
     fn audit_tail(&self, n: usize) -> Value {
@@ -193,6 +266,10 @@ impl Server<'_> {
             .collect();
         with_header(json!({ "entries": entries }))
     }
+}
+
+fn tool_error(message: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": message }], "isError": true })
 }
 
 fn trim_paths(v: &mut Value, roots: &[&Path]) {

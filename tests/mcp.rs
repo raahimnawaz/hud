@@ -117,7 +117,7 @@ fn cli(home: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-const TOOLS: [&str; 7] = ["list_projects", "project_files", "project_bom", "list_apps", "list_machines", "list_actions", "audit_tail"];
+const TOOLS: [&str; 8] = ["list_projects", "project_files", "project_bom", "list_apps", "list_machines", "list_actions", "audit_tail", "run_action"];
 
 #[test]
 fn lists_its_tools_with_schemas() {
@@ -133,7 +133,8 @@ fn lists_its_tools_with_schemas() {
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
         assert!(t["description"].as_str().is_some_and(|d| d.len() > 10), "{t}");
-        assert_eq!(t["annotations"]["readOnlyHint"], true, "{t}");
+        // Only run_action can change anything.
+        assert_eq!(t["annotations"]["readOnlyHint"], t["name"] != "run_action", "{t}");
     }
 }
 

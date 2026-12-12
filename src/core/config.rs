@@ -31,6 +31,11 @@ pub struct Config {
     pub hosts: Vec<HostConfig>,
     pub apps: Vec<Yaml>,
     pub projects: Vec<Yaml>,
+    /// `[agent] approval = "all"`: every agent action waits for the owner,
+    /// SAFE ones too. The default asks only for CAUTION and DESTRUCTIVE.
+    pub agent_approve_all: bool,
+    /// Seconds an agent request waits in the hud window before it lapses.
+    pub agent_timeout: u64,
 }
 
 impl Default for Config {
@@ -43,6 +48,8 @@ impl Default for Config {
             skip_boot: false,
             show_absent: false,
             catalogs: vec!["*".into()],
+            agent_approve_all: false,
+            agent_timeout: 120,
             hosts: vec![],
             apps: vec![],
             projects: vec![],
@@ -103,6 +110,12 @@ impl Config {
                 }
                 if let Some(roots) = doc.get("projects").and_then(|p| p.get("roots")).and_then(|v| v.as_array()) {
                     cfg.project_roots = roots.iter().filter_map(|r| r.as_str()).map(expand).collect();
+                }
+                if let Some(a) = doc.get("agent").and_then(|v| v.as_table()) {
+                    cfg.agent_approve_all = a.get("approval").and_then(|v| v.as_str()) == Some("all");
+                    if let Some(t) = a.get("timeout").and_then(|v| v.as_integer()).filter(|t| *t > 0) {
+                        cfg.agent_timeout = t as u64;
+                    }
                 }
                 if let Some(hosts) = doc.get("hosts").and_then(|v| v.as_table()) {
                     for (alias, h) in hosts {

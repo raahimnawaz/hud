@@ -34,6 +34,7 @@ impl AuditLog {
             "machine": self.machine,
             "machine_id": self.machine_id,
             "user": self.user,
+            "actor": if action.agent { "agent" } else { "owner" },
             "target": target,
             "action": action.title,
             "argv": action.argv,
