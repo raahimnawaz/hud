@@ -223,10 +223,10 @@ impl ByToolView {
         }
     }
 
-    pub fn render(&mut self, f: &ProjectFiles, area: Rect, buf: &mut Buffer, t: &Theme, focused: bool, tool: &dyn Fn(&str) -> (String, bool)) {
+    pub fn render(&mut self, project: &str, f: &ProjectFiles, area: Rect, buf: &mut Buffer, t: &Theme, focused: bool, tool: &dyn Fn(&str) -> (String, bool)) {
         let dim = Style::new().fg(t.dim);
         let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
-        let mut left = vec![Span::styled("by tool", Style::new().fg(t.fg).add_modifier(Modifier::BOLD))];
+        let mut left = vec![Span::styled(project.to_string(), Style::new().fg(t.fg).add_modifier(Modifier::BOLD)), Span::styled(" · by tool", dim)];
         if f.truncated {
             left.push(Span::styled(format!("  first {MAX_FILES} files"), Style::new().fg(t.warning)));
         }

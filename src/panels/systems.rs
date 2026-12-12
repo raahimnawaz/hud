@@ -210,6 +210,13 @@ fn normalize_error(raw: &str) -> String {
     format!("{}…", cut.rsplit_once(' ').map(|(a, _)| a).unwrap_or(&cut))
 }
 
+/// The one failure every probe shares ("daemon not running" three times),
+/// or None when the results differ and each needs its own line.
+pub fn probe_summary(results: &[InspectResult]) -> Option<String> {
+    let first = results.first()?;
+    (results.len() > 1 && !first.note.is_empty() && results.iter().all(|r| r.note == first.note && r.rows.is_empty())).then(|| first.note.clone())
+}
+
 pub fn run_inspector(spec: &Inspect, target: &Target) -> InspectResult {
     let mut r = InspectResult { label: spec.label.clone(), ..Default::default() };
     if portable::observing() {
@@ -243,6 +250,9 @@ pub struct SystemsPanel {
     pub apps: Vec<App>,
     pub table: TableState,
     pub show_absent: bool,
+    /// Installed apps that are not running are folded into one line until
+    /// the owner asks for the list.
+    pub show_installed: bool,
     /// None if the OS refused process access: apps still show as installed.
     sys: Option<System>,
     install_cache: Vec<Option<String>>,
@@ -254,11 +264,17 @@ impl SystemsPanel {
     pub fn new(cfg: &Config) -> Self {
         let platform = Platform::local();
         let apps = cfg.apps.iter().filter_map(|a| App::from_yaml(a, platform)).collect();
-        SystemsPanel { apps, table: TableState::default(), show_absent: cfg.show_absent, sys: System::new().ok(), install_cache: vec![], checked: None, platform }
+        SystemsPanel { apps, table: TableState::default(), show_absent: cfg.show_absent, show_installed: cfg.show_absent, sys: System::new().ok(), install_cache: vec![], checked: None, platform }
     }
 
     pub fn visible(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = (0..self.apps.len()).filter(|&i| self.show_absent || self.apps[i].status != Status::Absent).collect();
+        let mut v: Vec<usize> = (0..self.apps.len())
+            .filter(|&i| match self.apps[i].status {
+                Status::Running => true,
+                Status::Installed => self.show_installed,
+                Status::Absent => self.show_absent,
+            })
+            .collect();
         v.sort_by_key(|&i| (self.apps[i].status != Status::Running, self.apps[i].name.clone()));
         v
     }
@@ -279,7 +295,7 @@ impl SystemsPanel {
     pub fn status(&self) -> String {
         let running = self.apps.iter().filter(|a| a.status == Status::Running).count();
         let present = self.apps.iter().filter(|a| a.status != Status::Absent).count();
-        format!("{running} active · {present} of {} known", self.apps.len())
+        format!("{running} running · {present} installed")
     }
 
     /// One process snapshot matched against installed apps only. Disk
@@ -344,17 +360,18 @@ impl SystemsPanel {
         self.selected().map(|i| self.apps[i].id.clone())
     }
 
-    pub fn render_table(&mut self, area: Rect, buf: &mut Buffer, t: &Theme) {
+    pub fn render_table(&mut self, area: Rect, buf: &mut Buffer, t: &Theme, focused: bool) {
         let dim = Style::new().fg(t.dim);
-        let rows: Vec<Row> = self
+        let folded = if self.show_installed { 0 } else { self.apps.iter().filter(|a| a.status == Status::Installed).count() };
+        let mut rows: Vec<Row> = self
             .visible()
             .iter()
             .map(|&i| {
                 let a = &self.apps[i];
                 let (state, cpu, mem) = match (&a.status, &a.proc) {
-                    (Status::Running, Some(p)) => (Span::styled("active", Style::new().fg(t.fg).add_modifier(Modifier::BOLD)), format!("{:.0}", p.cpu), format!("{:.0}", p.rss_mb)),
-                    (Status::Running, None) => (Span::styled("active", Style::new().add_modifier(Modifier::BOLD)), "0".into(), "0".into()),
-                    (Status::Installed, _) => (Span::styled("ready", dim), "·".into(), "·".into()),
+                    (Status::Running, Some(p)) => (Span::styled("running", Style::new().fg(t.fg).add_modifier(Modifier::BOLD)), format!("{:.0}", p.cpu), format!("{:.0}", p.rss_mb)),
+                    (Status::Running, None) => (Span::styled("running", Style::new().add_modifier(Modifier::BOLD)), "0".into(), "0".into()),
+                    (Status::Installed, _) => (Span::styled("installed", dim), "·".into(), "·".into()),
                     _ => (Span::styled("absent", dim), "·".into(), "·".into()),
                 };
                 Row::new(vec![
@@ -365,10 +382,14 @@ impl SystemsPanel {
                 ])
             })
             .collect();
-        let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(7), Constraint::Length(4), Constraint::Length(5)])
+        // Past the last selectable row, so the cursor never lands on it.
+        if folded > 0 {
+            rows.push(Row::new(vec![Line::styled(format!("+{folded} installed"), dim), Line::styled("i list", dim)]));
+        }
+        let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(9), Constraint::Length(4), Constraint::Length(5)])
             .header(Row::new(["APP", "STATE", "CPU", "MEM"]).style(dim))
-            .style(Style::new().fg(t.fg))
-            .row_highlight_style(Style::new().bg(t.surface));
+            .style(Style::new().fg(t.fg));
+        let table = crate::ui::widgets::mark_selection(table, t, focused);
         StatefulWidget::render(table, area, buf, &mut self.table);
     }
 
@@ -376,7 +397,9 @@ impl SystemsPanel {
         let dim = Style::new().fg(t.dim);
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let Some(i) = self.selected() else {
-            Paragraph::new(Line::styled("no selection", dim)).render(area, buf);
+            let installed = self.apps.iter().filter(|a| a.status == Status::Installed).count();
+            let msg = if installed > 0 && !self.show_installed { format!("nothing running · {installed} installed · i lists them") } else { "nothing to show".into() };
+            Paragraph::new(Line::styled(msg, dim)).wrap(Wrap { trim: false }).render(area, buf);
             return;
         };
         let a = &self.apps[i];
@@ -392,9 +415,15 @@ impl SystemsPanel {
                 l.push(Line::from(vec![Span::styled(format!("{k:<9}"), dim), Span::raw(v)]));
             }
         } else if a.status == Status::Installed {
-            l.push(Line::styled("not running", dim));
+            l.push(Line::styled(if a.launch_action().is_some() { "not running · enter to start" } else { "not running" }, dim));
         }
-        for r in &a.results {
+        if let Some(note) = probe_summary(&a.results) {
+            let labels: Vec<&str> = a.results.iter().map(|r| r.label.as_str()).collect();
+            l.push(Line::raw(""));
+            l.push(Line::styled(labels.join(" · "), bold));
+            l.push(Line::styled(format!("  {note}"), dim));
+        }
+        for r in a.results.iter().filter(|_| probe_summary(&a.results).is_none()) {
             l.push(Line::raw(""));
             l.push(Line::styled(r.label.clone(), bold));
             if !r.note.is_empty() {
@@ -487,5 +516,27 @@ mod launch_tests {
     fn open_file_template_is_read() {
         let raw: Yaml = serde_yaml::from_str("{id: rviz2, open_file: [rviz2, -d, \"{}\"]}").unwrap();
         assert_eq!(App::from_yaml(&raw, Platform::Linux).unwrap().open_file, Some(vec!["rviz2".into(), "-d".into(), "{}".into()]));
+    }
+}
+
+#[cfg(test)]
+mod probe_line_tests {
+    use super::*;
+
+    fn r(label: &str, note: &str, rows: &[&str]) -> InspectResult {
+        InspectResult { label: label.into(), note: note.into(), rows: rows.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn one_shared_failure_reads_once() {
+        let v = vec![r("CONTAINERS", "daemon not running", &[]), r("IMAGES", "daemon not running", &[]), r("DISK", "daemon not running", &[])];
+        assert_eq!(probe_summary(&v), Some("daemon not running".to_string()));
+    }
+
+    #[test]
+    fn mixed_results_are_shown_one_by_one() {
+        assert_eq!(probe_summary(&[r("A", "x", &[]), r("B", "", &["1"])]), None);
+        assert_eq!(probe_summary(&[r("A", "x", &[]), r("B", "y", &[])]), None);
+        assert_eq!(probe_summary(&[r("A", "x", &[])]), None, "one probe needs no folding");
     }
 }

@@ -37,6 +37,26 @@ fn push(q: &mut VecDeque<u64>, v: u64) {
     }
 }
 
+/// One row per app: "Google Chrome Helper (Renderer)" folds into "Google
+/// Chrome", summing CPU and memory, with a count when there are several.
+/// Busiest first.
+pub fn group_processes(procs: Vec<(String, f32, u64)>) -> Vec<(String, f32, u64)> {
+    let mut groups: Vec<(String, f32, u64, usize)> = vec![];
+    for (name, cpu, mem) in procs {
+        let base = name.split(" Helper").next().unwrap_or(&name).trim().to_string();
+        match groups.iter_mut().find(|g| g.0 == base) {
+            Some(g) => {
+                g.1 += cpu;
+                g.2 += mem;
+                g.3 += 1;
+            }
+            None => groups.push((base, cpu, mem, 1)),
+        }
+    }
+    groups.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)));
+    groups.into_iter().map(|(n, c, m, k)| (if k > 1 { format!("{n} ×{k}") } else { n }, c, m)).collect()
+}
+
 pub fn spawn_sampler<M: Send + 'static>(tx: Sender<M>, wrap: fn(Vitals) -> M) {
     std::thread::spawn(move || {
         let Ok(mut sys) = System::new_with_specifics(RefreshKind::nothing()) else { return };
@@ -68,9 +88,9 @@ pub fn spawn_sampler<M: Send + 'static>(tx: Sender<M>, wrap: fn(Vitals) -> M) {
             push(&mut v.tx, (txb as f64 / dt) as u64);
             v.load = System::load_average().map(|l| l.one).unwrap_or(0.0);
             let ncpu = v.cores.len().max(1) as f32;
-            let mut top: Vec<(String, f32, u64)> =
+            let top: Vec<(String, f32, u64)> =
                 sys.processes().values().map(|p| (p.name().to_string_lossy().into_owned(), p.cpu_usage() / ncpu, p.memory())).collect();
-            top.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let mut top = group_processes(top);
             top.truncate(6);
             v.top = top;
             // The first CPU sample has no interval to measure over.
@@ -189,5 +209,23 @@ mod tests {
         assert_eq!(human_bytes(512), "512B");
         assert_eq!(human_bytes(1536), "1.5K");
         assert_eq!(human_bytes(16 * 1024 * 1024 * 1024), "16G");
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn helpers_fold_into_their_app() {
+        let procs = vec![
+            ("Google Chrome".to_string(), 2.0, 400),
+            ("Google Chrome Helper (Renderer)".to_string(), 10.0, 300),
+            ("Google Chrome Helper".to_string(), 1.0, 100),
+            ("zsh".to_string(), 0.5, 5),
+        ];
+        let g = group_processes(procs);
+        assert_eq!(g[0], ("Google Chrome ×3".to_string(), 13.0, 800));
+        assert_eq!(g[1], ("zsh".to_string(), 0.5, 5));
     }
 }

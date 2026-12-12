@@ -60,6 +60,8 @@ pub struct Project {
     pub checkout_states: Vec<RepoState>,
     pub branches: Vec<Branch>,
     pub files: ProjectFiles,
+    /// The last few commits on the root repo: subject and age.
+    pub commits: Vec<(String, Option<u64>)>,
 }
 
 impl Project {
@@ -151,6 +153,18 @@ fn inspect(path: &Path, target: &Target) -> RepoState {
     s
 }
 
+fn commits(path: &Path, target: &Target) -> Vec<(String, Option<u64>)> {
+    let r = target.host.run(&git(path, &["log", "-3", "--format=%ct%x09%s"]), Duration::from_secs(8));
+    if !r.ok() {
+        return vec![];
+    }
+    r.stdout
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(t, subject)| (subject.to_string(), t.parse::<u64>().ok().map(|t| now().saturating_sub(t))))
+        .collect()
+}
+
 fn branches(path: &Path, target: &Target) -> Vec<Branch> {
     let r = target.host.run(
         &git(path, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(committerdate:unix)%09%(upstream:track)", "refs/heads"]),
@@ -206,6 +220,7 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
                 checkout_states: vec![],
                 branches: vec![],
                 files: ProjectFiles::default(),
+                commits: vec![],
             }
         })
         .collect();
@@ -229,6 +244,7 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
             checkout_states: vec![],
             branches: vec![],
             files: ProjectFiles::default(),
+            commits: vec![],
         };
         found.retain(|f| f.id != p.id);
         found.push(p);
@@ -245,8 +261,10 @@ pub fn scan(cfg: &Config, target: &Target) -> Vec<Project> {
     let branch_lists = par_map(&roots, |r| branches(r, target));
     let types = FileTypes::from_apps(&cfg.apps);
     let file_lists = par_map(&roots, |r| scan_files(r, &types));
-    for ((p, b), files) in projects.iter_mut().zip(branch_lists).zip(file_lists) {
+    let commit_lists = par_map(&roots, |r| commits(r, target));
+    for (((p, b), files), log) in projects.iter_mut().zip(branch_lists).zip(file_lists).zip(commit_lists) {
         p.files = files;
+        p.commits = log;
         p.repos = p.repo_paths.iter().filter_map(|rp| states.iter().find(|s| &s.path == rp).cloned()).collect();
         p.checkout_states = p.checkouts.iter().filter_map(|rp| states.iter().find(|s| &s.path == rp).cloned()).collect();
         p.branches = b;
@@ -293,7 +311,7 @@ impl ProjectsPanel {
         self.table.select(Some(i.clamp(0, self.projects.len() as i32 - 1) as usize));
     }
 
-    pub fn render_table(&mut self, area: Rect, buf: &mut Buffer, t: &Theme) {
+    pub fn render_table(&mut self, area: Rect, buf: &mut Buffer, t: &Theme, focused: bool) {
         let rows: Vec<Row> = self
             .projects
             .iter()
@@ -321,8 +339,8 @@ impl ProjectsPanel {
         let header = Row::new(["PROJECT", "BRANCH", "STATE", "STACK"]).style(Style::new().fg(t.dim));
         let table = Table::new(rows, [Constraint::Fill(3), Constraint::Fill(2), Constraint::Length(7), Constraint::Fill(2)])
             .header(header)
-            .style(Style::new().fg(t.fg))
-            .row_highlight_style(Style::new().bg(t.surface).fg(t.fg));
+            .style(Style::new().fg(t.fg));
+        let table = crate::ui::widgets::mark_selection(table, t, focused);
         StatefulWidget::render(table, area, buf, &mut self.table);
     }
 
@@ -332,30 +350,75 @@ impl ProjectsPanel {
         };
         let dim = Style::new().fg(t.dim);
         let bold = Style::new().add_modifier(Modifier::BOLD);
-        let mut l: Vec<Line> = vec![Line::styled(p.name.clone(), bold), Line::styled(crate::panels::files::tilde(&p.root), dim)];
-        let repo_line = |r: &RepoState, indent: &str| -> Line<'static> {
-            let mut s = vec![Span::raw(format!("{indent}{:<28} ", r.name()))];
+        let mut l: Vec<Line> = vec![Line::styled(p.name.clone(), bold)];
+        let state = |r: &RepoState| -> Vec<Span<'static>> {
             if !r.error.is_empty() {
-                s.push(Span::styled(r.error.clone(), Style::new().fg(t.error)));
-                return Line::from(s);
+                return vec![Span::styled(r.error.clone(), Style::new().fg(t.error))];
             }
-            s.push(Span::styled(format!("{}  ", r.branch), dim));
-            if r.dirty > 0 {
-                s.push(Span::styled(format!("✎{} ", r.dirty), Style::new().fg(t.warning)));
-            }
+            let mut s = vec![Span::styled(r.branch.clone(), Style::new().fg(t.branch))];
+            s.push(if r.dirty > 0 { Span::styled(format!(" · ✎{} uncommitted", r.dirty), Style::new().fg(t.warning)) } else { Span::styled(" · clean", dim) });
             if r.ahead > 0 {
-                s.push(Span::styled(format!("↑{} ", r.ahead), Style::new().fg(t.success)));
+                s.push(Span::styled(format!(" · ↑{}", r.ahead), Style::new().fg(t.success)));
             }
             if r.behind > 0 {
-                s.push(Span::styled(format!("↓{} ", r.behind), Style::new().fg(t.error)));
+                s.push(Span::styled(format!(" · ↓{}", r.behind), Style::new().fg(t.error)));
             }
-            s.push(Span::styled(format_age(r.age), dim));
+            s
+        };
+        // One repo at the root reads as one line with the path.
+        let single = matches!(p.repos.as_slice(), [r] if r.path == p.root && r.is_repo);
+        let mut path = vec![Span::styled(crate::panels::files::tilde(&p.root), dim)];
+        if single {
+            path.push(Span::styled(" · ", dim));
+            path.extend(state(&p.repos[0]));
+        }
+        l.push(Line::from(path));
+
+        let key = Style::new().fg(t.accent);
+        let n = commands_for(p).len();
+        l.push(Line::raw(""));
+        l.push(Line::from(vec![
+            Span::styled("e", key), Span::raw(" engage   "),
+            Span::styled("c", key), Span::raw(" VS Code   "),
+            Span::styled("f", key), Span::raw(" Finder   "),
+            Span::styled("enter", key), Span::styled(format!(" all {n} actions"), dim),
+        ]));
+
+        if !p.files.groups.is_empty() || !p.files.other.is_empty() {
+            let mut parts: Vec<String> = p.files.groups.iter().map(|g| format!("{} {}", g.tool_name, g.files.len())).collect();
+            if !p.files.other.is_empty() {
+                parts.push(format!("other {}", p.files.other.len()));
+            }
+            l.push(Line::raw(""));
+            l.push(Line::from(vec![Span::styled("FILES  ", bold), Span::raw(parts.join(" · ")), Span::styled("   2 to browse", dim)]));
+        }
+
+        if !p.commits.is_empty() {
+            l.push(Line::raw(""));
+            l.push(Line::styled("RECENT", bold));
+            for (subject, age) in &p.commits {
+                l.push(Line::from(vec![Span::styled(format!("  {:>4}  ", format_age(*age)), dim), Span::raw(subject.chars().take(60).collect::<String>())]));
+            }
+        }
+
+        if !single {
+            let repos: Vec<&RepoState> = p.repos.iter().filter(|r| r.is_repo).collect();
+            if !repos.is_empty() {
+                l.push(Line::raw(""));
+                l.push(Line::styled(format!("REPOS  {}", repos.len()), bold));
+                for r in repos {
+                    let mut s = vec![Span::raw(format!("  {:<28} ", r.name()))];
+                    s.extend(state(r));
+                    l.push(Line::from(s));
+                }
+            }
+        }
+        let repo_line = |r: &RepoState, indent: &str| -> Line<'static> {
+            let mut s = vec![Span::raw(format!("{indent}{:<28} ", r.name()))];
+            s.extend(state(r));
+            s.push(Span::styled(format!("  {}", format_age(r.age)), dim));
             Line::from(s)
         };
-        for r in p.repos.iter().filter(|r| r.is_repo) {
-            l.push(Line::raw(""));
-            l.push(repo_line(r, ""));
-        }
         if !p.checkout_states.is_empty() {
             l.push(Line::raw(""));
             l.push(Line::styled(format!("OTHER CHECKOUTS  {}", p.checkout_states.len()), bold));
@@ -363,7 +426,7 @@ impl ProjectsPanel {
                 l.push(repo_line(r, "  "));
             }
         }
-        if !p.branches.is_empty() {
+        if p.branches.len() > 1 {
             let out: Vec<&str> = p.repos.iter().chain(p.checkout_states.iter()).map(|r| r.branch.as_str()).collect();
             l.push(Line::raw(""));
             l.push(Line::styled(format!("BRANCHES  {}", p.branches.len()), bold));
@@ -381,14 +444,6 @@ impl ProjectsPanel {
             }
             if p.branches.len() > 12 {
                 l.push(Line::styled(format!("    +{} older", p.branches.len() - 12), dim));
-            }
-        }
-        let tags = p.caps.tags();
-        if !tags.is_empty() {
-            l.push(Line::raw(""));
-            l.push(Line::styled("STACK", bold));
-            for tag in tags {
-                l.push(Line::raw(format!("  {tag}")));
             }
         }
         if let Some(o) = &p.caps.ros_overlay {
@@ -417,69 +472,72 @@ impl ProjectsPanel {
     }
 
     pub fn commands(&self) -> Vec<Command> {
-        let mut out = vec![];
-        for p in &self.projects {
-            let root = p.root.to_string_lossy().into_owned();
-            let mut setup = vec![];
-            if let Some(o) = &p.caps.ros_overlay {
-                setup.push(format!("source {}", shell_quote(&o.to_string_lossy())));
-            } else if let Some(v) = &p.caps.venv {
-                setup.push(format!("source {}/bin/activate", shell_quote(&v.to_string_lossy())));
-            }
-            if let Some(c) = &p.caps.compose {
-                setup.push(format!("docker compose -f {} up -d", shell_quote(&c.to_string_lossy())));
-            }
-            out.push(Command {
-                id: format!("projects.engage.{}", p.id),
-                title: format!("Engage {}", p.name),
-                subtitle: { let t = p.caps.tags().join(" · "); if t.is_empty() { "editor + shell".into() } else { t } },
-                action: terminal_action(&format!("Engage {}", p.name), &p.root, if setup.is_empty() { None } else { Some(setup.join(" && ")) }),
-                tags: vec!["project".into(), "engage".into(), p.id.clone(), root.clone()],
-            });
-            out.push(Command {
-                id: format!("projects.code.{}", p.id),
-                title: format!("Open {} in VS Code", p.name),
-                subtitle: root.clone(),
-                action: Action::from_vec("Open in VS Code", vec!["open".into(), "-a".into(), "Visual Studio Code".into(), root.clone()], Danger::Safe).detached(),
-                tags: vec!["project".into(), "code".into(), p.id.clone()],
-            });
-            if let Some(c) = &p.caps.compose {
-                let cs = c.to_string_lossy().into_owned();
-                out.push(Command {
-                    id: format!("projects.up.{}", p.id),
-                    title: format!("{}: compose up", p.name),
-                    subtitle: c.file_name().unwrap_or_default().to_string_lossy().into(),
-                    action: Action::from_vec(format!("{} compose up", p.name), vec!["docker".into(), "compose".into(), "-f".into(), cs.clone(), "up".into(), "-d".into()], Danger::Caution),
-                    tags: vec!["project".into(), "docker".into(), p.id.clone()],
-                });
-                out.push(Command {
-                    id: format!("projects.down.{}", p.id),
-                    title: format!("{}: compose down", p.name),
-                    subtitle: "stops the project's containers".into(),
-                    action: Action::from_vec(format!("{} compose down", p.name), vec!["docker".into(), "compose".into(), "-f".into(), cs, "down".into()], Danger::Destructive),
-                    tags: vec!["project".into(), "docker".into(), "stop".into(), p.id.clone()],
-                });
-            }
-            for w in p.caps.sim_worlds.iter().take(4) {
-                let name = w.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                out.push(Command {
-                    id: format!("projects.sim.{}.{}", p.id, name),
-                    title: format!("{}: open {}", p.name, name),
-                    subtitle: "Webots world".into(),
-                    action: Action::from_vec(format!("Open {name}"), vec!["open".into(), "-a".into(), "Webots".into(), w.to_string_lossy().into()], Danger::Safe).detached(),
-                    tags: vec!["project".into(), "sim".into(), p.id.clone()],
-                });
-            }
-            out.push(Command {
-                id: format!("projects.reveal.{}", p.id),
-                title: format!("Reveal {} in Finder", p.name),
-                subtitle: root.clone(),
-                action: Action::from_vec("Reveal", vec!["open".into(), root], Danger::Safe).detached(),
-                tags: vec!["project".into(), "finder".into(), p.id.clone()],
-            });
-        }
-        out
+        self.projects.iter().flat_map(commands_for).collect()
     }
+}
+
+/// Every action hud offers for one project, most used first.
+pub fn commands_for(p: &Project) -> Vec<Command> {
+    let mut out = vec![];
+    let root = p.root.to_string_lossy().into_owned();
+    let mut setup = vec![];
+    if let Some(o) = &p.caps.ros_overlay {
+        setup.push(format!("source {}", shell_quote(&o.to_string_lossy())));
+    } else if let Some(v) = &p.caps.venv {
+        setup.push(format!("source {}/bin/activate", shell_quote(&v.to_string_lossy())));
+    }
+    if let Some(c) = &p.caps.compose {
+        setup.push(format!("docker compose -f {} up -d", shell_quote(&c.to_string_lossy())));
+    }
+    out.push(Command {
+        id: format!("projects.engage.{}", p.id),
+        title: format!("Engage {}", p.name),
+        subtitle: { let t = p.caps.tags().join(" · "); if t.is_empty() { "editor + shell".into() } else { t } },
+        action: terminal_action(&format!("Engage {}", p.name), &p.root, if setup.is_empty() { None } else { Some(setup.join(" && ")) }),
+        tags: vec!["project".into(), "engage".into(), p.id.clone(), root.clone()],
+    });
+    out.push(Command {
+        id: format!("projects.code.{}", p.id),
+        title: format!("Open {} in VS Code", p.name),
+        subtitle: root.clone(),
+        action: Action::from_vec("Open in VS Code", vec!["open".into(), "-a".into(), "Visual Studio Code".into(), root.clone()], Danger::Safe).detached(),
+        tags: vec!["project".into(), "code".into(), p.id.clone()],
+    });
+    if let Some(c) = &p.caps.compose {
+        let cs = c.to_string_lossy().into_owned();
+        out.push(Command {
+            id: format!("projects.up.{}", p.id),
+            title: format!("{}: compose up", p.name),
+            subtitle: c.file_name().unwrap_or_default().to_string_lossy().into(),
+            action: Action::from_vec(format!("{} compose up", p.name), vec!["docker".into(), "compose".into(), "-f".into(), cs.clone(), "up".into(), "-d".into()], Danger::Caution),
+            tags: vec!["project".into(), "docker".into(), p.id.clone()],
+        });
+        out.push(Command {
+            id: format!("projects.down.{}", p.id),
+            title: format!("{}: compose down", p.name),
+            subtitle: "stops the project's containers".into(),
+            action: Action::from_vec(format!("{} compose down", p.name), vec!["docker".into(), "compose".into(), "-f".into(), cs, "down".into()], Danger::Destructive),
+            tags: vec!["project".into(), "docker".into(), "stop".into(), p.id.clone()],
+        });
+    }
+    for w in p.caps.sim_worlds.iter().take(4) {
+        let name = w.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        out.push(Command {
+            id: format!("projects.sim.{}.{}", p.id, name),
+            title: format!("{}: open {}", p.name, name),
+            subtitle: "Webots world".into(),
+            action: Action::from_vec(format!("Open {name}"), vec!["open".into(), "-a".into(), "Webots".into(), w.to_string_lossy().into()], Danger::Safe).detached(),
+            tags: vec!["project".into(), "sim".into(), p.id.clone()],
+        });
+    }
+    out.push(Command {
+        id: format!("projects.reveal.{}", p.id),
+        title: format!("Reveal {} in Finder", p.name),
+        subtitle: root.clone(),
+        action: Action::from_vec("Reveal", vec!["open".into(), root], Danger::Safe).detached(),
+        tags: vec!["project".into(), "finder".into(), p.id.clone()],
+    });
+    out
 }
 
 /// Open a terminal at `cwd`, optionally running `command` first. A ROS 2

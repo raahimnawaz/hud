@@ -411,6 +411,16 @@ impl App {
 
     // ----- commands and dispatch -----------------------------------------
 
+    /// Select the next project with uncommitted work, wrapping around.
+    fn next_uncommitted(&mut self) {
+        let n = self.projects.projects.len();
+        let at = self.projects.table.selected().unwrap_or(0);
+        if let Some(i) = (1..=n).map(|k| (at + k) % n.max(1)).find(|&i| self.projects.projects[i].dirty() > 0) {
+            self.projects.table.select(Some(i));
+            self.focus = Focus::Projects;
+        }
+    }
+
     pub fn all_commands(&self) -> Vec<Command> {
         let mut out = self.projects.commands();
         out.extend(self.systems.commands());
@@ -738,6 +748,22 @@ impl App {
             KeyCode::Char('p') if ctrl => self.modal = Some(Modal::Palette { query: String::new(), sel: 0 }),
             KeyCode::Char(':') => self.modal = Some(Modal::Palette { query: String::new(), sel: 0 }),
             KeyCode::Char('r') => self.refresh_all(),
+            KeyCode::Char('u') => self.next_uncommitted(),
+            KeyCode::Char('i') => {
+                self.systems.show_installed = !self.systems.show_installed;
+                let apps = std::mem::take(&mut self.systems.apps);
+                self.systems.absorb(apps);
+            }
+            KeyCode::Char(c @ ('e' | 'c' | 'f')) if self.focus != Focus::Systems => {
+                let kind = match c {
+                    'e' => "engage",
+                    'c' => "code",
+                    _ => "reveal",
+                };
+                if let Some(cmd) = self.projects.selected().and_then(|p| crate::panels::projects::commands_for(p).into_iter().find(|x| x.id == format!("projects.{kind}.{}", p.id))) {
+                    self.dispatch(cmd.action);
+                }
+            }
             KeyCode::Char('t') => {
                 self.theme = (self.theme + 1) % THEMES.len();
                 self.sphere.accent = Self::sphere_colour(&self.cfg, self.theme);
@@ -895,7 +921,10 @@ impl App {
                 Some((score, c))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        // The selected project's actions break ties, so an empty query
+        // opens on what is in front of you.
+        let here = self.projects.selected().map(|p| p.id.clone()).unwrap_or_default();
+        scored.sort_by_key(|(score, c)| (std::cmp::Reverse(*score), !c.tags.contains(&here)));
         scored.into_iter().map(|(_, c)| c).collect()
     }
 
@@ -921,7 +950,7 @@ impl App {
         let inner = block.inner(proj);
         f.render_widget(block, proj);
         self.areas.projects_table = inner;
-        self.projects.render_table(inner, f.buffer_mut(), &t);
+        self.projects.render_table(inner, f.buffer_mut(), &t, self.focus == Focus::Projects);
         self.draw_pane(f, pane, &t);
 
         let block = frame("systems", &self.systems.status(), &t, self.focus == Focus::Systems);
@@ -929,7 +958,7 @@ impl App {
         f.render_widget(block, sys);
         let [st, sd] = Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)]).spacing(1).areas(inner);
         self.areas.systems_table = st;
-        self.systems.render_table(st, f.buffer_mut(), &t);
+        self.systems.render_table(st, f.buffer_mut(), &t, self.focus == Focus::Systems);
         self.systems.render_detail(sd, f.buffer_mut(), &t);
 
         self.draw_footer(f.buffer_mut(), foot, &t);
@@ -978,7 +1007,8 @@ impl App {
                     None if id == "code" => ("❯".into(), true),
                     None => ("·".into(), false),
                 };
-                self.bytool.render(files, inner, f.buffer_mut(), t, focused, &tool)
+                let name = self.projects.selected().map(|p| p.name.clone()).unwrap_or_default();
+                self.bytool.render(&name, files, inner, f.buffer_mut(), t, focused, &tool)
             }
             Tab::Files => self.files.render(inner, f.buffer_mut(), t, focused),
             Tab::Terminal => match self.term.as_mut() {
@@ -1017,10 +1047,20 @@ impl App {
             let style = if warn { Style::new().fg(t.bg).bg(t.warning).add_modifier(Modifier::BOLD) } else { Style::new().fg(t.success) };
             spans.push(Span::styled(format!(" PORTABLE · {mode} "), style));
         }
-        let attention = self.projects.projects.iter().filter(|p| p.dirty() > 0).count();
-        let right = format!("{}  {} need you ", chrono::Local::now().format("%H:%M"), attention);
+        let dirty = self.projects.projects.iter().filter(|p| p.dirty() > 0).count();
+        let right = if dirty > 0 {
+            Line::from(vec![
+                Span::styled(format!("{}  ", chrono::Local::now().format("%H:%M")), dim),
+                Span::styled(format!("{dirty} uncommitted"), Style::new().fg(t.warning)),
+                Span::styled(" · ", dim),
+                Span::styled("u", Style::new().fg(t.accent)),
+                Span::styled(" next ", dim),
+            ])
+        } else {
+            Line::styled(format!("{}  all committed ", chrono::Local::now().format("%H:%M")), dim)
+        };
         Paragraph::new(Line::from(spans)).render(area, buf);
-        Paragraph::new(Line::styled(right, dim)).alignment(Alignment::Right).render(area, buf);
+        Paragraph::new(right).alignment(Alignment::Right).render(area, buf);
     }
 
     fn draw_core(&mut self, f: &mut Frame, area: Rect, t: &Theme) {
@@ -1076,7 +1116,8 @@ impl App {
             (Focus::Pane, Tab::Terminal) if self.term.is_some() => &[("^]", "leave shell"), ("⇧pgup", "scroll back"), ("^q", "quit hud")],
             (Focus::Pane, Tab::Files) if self.files_by_tool => &[("↑↓", "move"), ("enter", "open"), ("v", "folders"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
             (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("v", "by tool"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
-            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1 2 3", "detail/files/term"), ("enter", "actions"), ("^p", "commands")],
+            (Focus::Systems, _) => &[("^q", "quit"), ("tab", "focus"), ("enter", "actions"), ("i", "installed"), ("r", "refresh"), ("^p", "commands")],
+            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1 2 3", "detail/files/term"), ("enter", "actions"), ("u", "uncommitted"), ("^p", "commands")],
         };
         for (k, d) in keys {
             spans.push(Span::styled(format!(" {k} "), key));
@@ -1135,7 +1176,8 @@ impl App {
                         Danger::Caution => Span::styled("! ", Style::new().fg(t.warning)),
                         Danger::Safe => Span::raw("  "),
                     };
-                    lines.push(Line::from(vec![mark, Span::styled(c.title.clone(), st.add_modifier(Modifier::BOLD)), Span::styled(format!("  {}", c.subtitle), dim)]));
+                    let sub = c.subtitle.split(' ').map(|w| if w.starts_with('/') { crate::panels::files::tilde(std::path::Path::new(w)) } else { w.to_string() }).collect::<Vec<_>>().join(" ");
+                    lines.push(Line::from(vec![mark, Span::styled(c.title.clone(), st.add_modifier(Modifier::BOLD)), Span::styled(format!("  {sub}"), dim)]));
                 }
                 if cmds.is_empty() {
                     lines.push(Line::styled("  no matching commands", dim));

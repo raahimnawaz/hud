@@ -52,3 +52,15 @@ pub fn segment_clock(text: &str) -> [String; 3] {
     }
     rows
 }
+
+/// The selected row: a bar and a raised background where the keys go, and
+/// nothing in a panel without focus, so only one selection draws the eye.
+pub fn mark_selection<'a>(table: ratatui::widgets::Table<'a>, t: &Theme, focused: bool) -> ratatui::widgets::Table<'a> {
+    use ratatui::widgets::HighlightSpacing;
+    let table = table.highlight_spacing(HighlightSpacing::Always);
+    if focused {
+        table.highlight_symbol(Span::styled("▌", Style::new().fg(t.accent))).row_highlight_style(Style::new().bg(t.surface).add_modifier(Modifier::BOLD))
+    } else {
+        table.highlight_symbol(" ")
+    }
+}
