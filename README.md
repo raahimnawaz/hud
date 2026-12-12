@@ -261,7 +261,9 @@ What is verified:
   YAML; there is no creation form.
 - **The rest of portable mode:** Windows and Linux builds, code signing and
   a signed manifest, change with rollback, a measured cold start, and a run
-  on a clean VM. See step 1.
+  on a clean VM. See step 10.
+- **Agent access** (files by tool, JSON commands, an MCP server, agent
+  actions behind the owner's approval). Designed; steps 1–4.
 - **The sidecar VM, Nix environments, tmux sessions, drive and board
   management, background jobs.** Planned; see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
@@ -340,10 +342,139 @@ carries the SSH route home.
 
 ## Next steps
 
-Ordered by what unblocks the most, not by what is easiest. Step 1 is partly
-built (marked below); the rest is not built yet.
+Steps 1–4 make hud usable by an AI agent, under the same gates as its owner;
+they need nothing beyond this Mac. After them, the order puts what needs only
+software before what needs hardware, a second machine or money (step 10's
+signing needs an Apple Developer ID). Step 10 is partly built (marked
+below); the rest is not built yet. The design for steps 1–4 is in
+[docs/superpowers/specs](docs/superpowers/specs/2026-12-11-agent-access-design.md).
 
-### 1. Portable mode: hud on a USB stick
+### 1. Project files by tool
+
+One view per project of its files, grouped by the program that uses them:
+KiCad boards, FreeCAD parts, Webots worlds, notebooks, and source code by
+language. Each catalogue entry lists the file types it owns (`files:`), so
+adding a tool teaches hud its files too. The scan is `git ls-files` (tracked
+plus new, never ignored files; 17 ms on a 182-file repo), on the scanner
+thread. The Files tab opens on this view; `v` switches to the folder grid.
+Enter opens a file in its own program, through the usual gate and audit log.
+Cloud-only files (Onshape) are out of scope: a disk scan cannot see them.
+
+Done when: the demo projects show their KiCad, Webots, notebook and code
+files grouped and newest first, ignored files are absent, and Enter on a
+schematic opens KiCad.
+
+### 2. hud for agents: JSON commands
+
+hud should be usable by an AI agent, not only by a person. One-shot
+commands that scan once, print JSON and exit: `hud status`, `files`, `bom`,
+`apps`, `machines` and `actions`, each with `--json`. Every document carries
+`"schema": 1`. Portable mode and observe mode apply as everywhere else.
+
+Done when: an agent can answer "which projects have uncommitted work, and
+what does motor-driver's BOM need" from these commands alone.
+
+### 3. An MCP server
+
+`hud mcp` serves the same reads as MCP tools over stdio, so an agent finds
+them without being told the commands (`claude mcp add hud -- hud mcp`).
+Hand-written rather than an SDK, to keep the binary small enough for a
+stick and free of an async runtime.
+
+Done when: Claude Code lists hud's tools and gets the same JSON as step 2.
+
+### 4. Agent actions, with the owner's approval
+
+What hud adds over an agent's own shell is the gate. An agent may run only
+the actions hud already offers, by id; never a free-form command, never the
+built-in terminal. SAFE actions run. CAUTION and DESTRUCTIVE ones appear in
+the open hud window, marked in magenta as coming from an agent, with the
+exact command, and need the same `y` or typed `CONFIRM` as the owner's; with
+no hud open they are refused. Observe mode refuses everything. Every call is
+in the audit log with `"actor": "agent"`, refusals included. An agent can
+never approve its own action.
+
+This step also takes the rest of the safety tests: "a cancelled confirm
+runs nothing", driven through the real binary like `tests/safety.rs`, for
+the owner and the agent alike ("a revert restores the file byte for byte"
+waits on change-with-rollback in step 10). And the sphere pulses magenta
+when an action runs, so an agent's action is visible at a glance.
+
+Done when: those tests pass, and a denied or timed-out request runs nothing.
+
+### 5. The demo GIF
+
+`demo.tape` is ready (`brew install vhs && vhs demo.tape`); a moving demo is
+what a terminal tool needs most.
+
+### 6. SSH against a live host
+
+Everything remote is gated behind this, and it is the single biggest gap
+between what the architecture supports and what has actually been run.
+`Host::Ssh` and the `Host` × `Platform` seam exist; what is missing is a real
+target. On the reference setup that means `sshd` inside WSL 2 plus Tailscale —
+Tailscale specifically, because WSL 2 sits behind NAT and the alternative is a
+`netsh interface portproxy` rule and a forwarded router port, which is worse
+security for more work. For portable mode this is the fallback when a
+machine allows nothing to run locally: the stick only carries the way home.
+
+Done when: `ssh workstation true` returns in <20ms warm under `ControlMaster`,
+a remote host appears in the console, and shutting it down marks it `OFFLINE`
+cleanly instead of raising.
+
+### 7. Project environments and persistent sessions
+
+**Environments.** The projects panel already reads capabilities off disk;
+`flake.nix` becomes one. Such a project gets **Enter environment**, which
+runs `nix develop` on the chosen target (sidecar or workstation), pinned by
+its `flake.lock`. Projects without a flake keep working as today.
+
+**Sessions.** Every job hud starts on a target is a tmux session named
+`hud·<project>·<job>`. hud lists them in a panel from `tmux ls -F`, shows
+each one's last lines from `tmux capture-pane` without attaching, and offers
+**Attach** (a real terminal running `ssh -t <target> tmux attach -t …`),
+**Detach** and **Stop** (`CAUTION`). Restarting hud finds the sessions still
+running and picks them up again.
+
+**Layouts.** **Engage** on a project with a flake builds one tmux window inside
+that environment, split into editor, build, serial monitor and logs, from a
+per-project layout in `projects.yaml` with a sensible default.
+
+Done when: a build started from hud keeps running after hud quits, hud
+reattaches to it on restart and shows its output, and Engage produces the
+same layout on the sidecar and on the workstation.
+
+### 8. Background jobs and notifications
+
+On the sidecar and remote targets, jobs are the tmux sessions from step 7,
+which already persist; this step adds what tmux does not: progress where it
+can be read (copy sizes, flash stages), a system notification when a job
+finishes or fails, and cancelling from the palette. Work that runs on the
+host itself, such as copying to a drive, needs its own small runner,
+because nothing is installed there to keep it alive. Steps 9 and 10 both need
+this: eject waits on running jobs, and a flash should not tie up the
+console.
+
+### 9. Other drives and boards
+
+A panel for the drives and devices plugged in *alongside* the stick:
+
+- **Drives:** the file view already lists mounted volumes with their free
+  space; this adds file system and removable flags, polled off the render
+  thread. Per-drive rules in YAML, matched by label or UUID: mirror
+  a project to a `BACKUP` drive when it appears, offer the newest G-code for a
+  printer SD card. Open and list are `SAFE`, copy and eject `CAUTION`, erase
+  and mirror-with-delete `DESTRUCTIVE` with the volume name typed. Rules only
+  copy *to* a drive from folders you named; hud never opens or runs anything
+  from a drive on its own.
+- **Flashing:** boards that mount as a drive in bootloader mode (RP2040
+  `RPI-RP2`, ESP32-S3, micro:bit) are recognised, with "flash the latest
+  build" as one action.
+- **Serial:** list `/dev/tty.usbmodem*` and COM ports with the board named
+  (Arduino, ESP32, STM32 by USB vendor ID), open a serial monitor, and flash
+  through PlatformIO when it is installed.
+
+### 10. Portable mode: hud on a USB stick
 
 The goal: plug a stick into any machine (a team laptop in a garage, a
 borrowed workstation, a lab PC) and get your own console within seconds, with
@@ -359,7 +490,7 @@ around it. It is a signed, read-mostly console that IT can approve once. It
 never touches a car or a controller directly, and it makes every change it
 does make reviewable and reversible. Where USB is blocked, the same bundle
 runs from a network share, or the stick is only used to reach your own
-workstation over SSH (step 2).
+workstation over SSH (step 6).
 
 **Built so far** (see Status): the stick layout and launchers, redirecting
 every write to the stick, observe mode, the audit log, the hash manifest and
@@ -375,7 +506,7 @@ What it takes:
   self-contained file per target (about 3 MB), built in CI, so the host
   needs nothing installed and no network. Windows comes first in practice:
   most team and lab machines run it, and that backend is still unexercised
-  (step 8).
+  (step 11).
 - **Everything lives on the stick.** Done for config, state, logs, shell
   history and the SSH `ControlPath`, and tested against an empty `HOME`.
   Still to do: a session on a clean VM that leaves no new files outside the
@@ -414,22 +545,14 @@ Done when: on a clean Windows VM and a clean macOS VM, the
 stick launches hud in under 2 s, runs a project action and a reverted file
 change with both in the audit log, and leaves nothing on the host.
 
-### 2. SSH against a live host
+### 11. Verify Linux and Windows
 
-Everything remote is gated behind this, and it is the single biggest gap
-between what the architecture supports and what has actually been run.
-`Host::Ssh` and the `Host` × `Platform` seam exist; what is missing is a real
-target. On the reference setup that means `sshd` inside WSL 2 plus Tailscale —
-Tailscale specifically, because WSL 2 sits behind NAT and the alternative is a
-`netsh interface portproxy` rule and a forwarded router port, which is worse
-security for more work. For portable mode this is the fallback when a
-machine allows nothing to run locally: the stick only carries the way home.
+The platform backends are written and unexercised. Each needs one session on a
+real host confirming power verbs, process enumeration, and app detection. Until
+then they should be treated as untested code that happens to compile. Portable
+mode makes Windows the priority.
 
-Done when: `ssh workstation true` returns in <20ms warm under `ControlMaster`,
-a remote host appears in the console, and shutting it down marks it `OFFLINE`
-cleanly instead of raising.
-
-### 3. The sidecar VM
+### 12. The sidecar VM
 
 A small Linux VM shipped on the stick: a NixOS image built in CI from its
 own repo, so every stick carries the same system (about 300 MB before any
@@ -464,107 +587,35 @@ Done when: on this Mac and on a Linux box, hud starts the sidecar in under
 serial device through to it; rebuilding the image from the same commit gives
 the same store paths.
 
-### 4. Project environments and persistent sessions
+### 13. Remote GPU telemetry
 
-**Environments.** The projects panel already reads capabilities off disk;
-`flake.nix` becomes one. Such a project gets **Enter environment**, which
-runs `nix develop` on the chosen target (sidecar or workstation), pinned by
-its `flake.lock`. Projects without a flake keep working as today.
-
-**Sessions.** Every job hud starts on a target is a tmux session named
-`hud·<project>·<job>`. hud lists them in a panel from `tmux ls -F`, shows
-each one's last lines from `tmux capture-pane` without attaching, and offers
-**Attach** (a real terminal running `ssh -t <target> tmux attach -t …`),
-**Detach** and **Stop** (`CAUTION`). Restarting hud finds the sessions still
-running and picks them up again.
-
-**Layouts.** **Engage** on a project with a flake builds one tmux window inside
-that environment, split into editor, build, serial monitor and logs, from a
-per-project layout in `projects.yaml` with a sensible default.
-
-Done when: a build started from hud keeps running after hud quits, hud
-reattaches to it on restart and shows its output, and Engage produces the
-same layout on the sidecar and on the workstation.
-
-### 5. The rest of the safety tests
-
-Observe mode, the unlock and the tamper check are tested end to end against
-the real binary (`tests/safety.rs`), and the gates' rules are unit-tested.
-Still missing: "a cancelled shutdown confirm executes nothing", driven
-through the real binary the same way, and "a revert restores the file byte
-for byte", which waits on change-with-rollback.
-
-### 6. Other drives and boards
-
-A panel for the drives and devices plugged in *alongside* the stick:
-
-- **Drives:** the file view already lists mounted volumes with their free
-  space; this adds file system and removable flags, polled off the render
-  thread. Per-drive rules in YAML, matched by label or UUID: mirror
-  a project to a `BACKUP` drive when it appears, offer the newest G-code for a
-  printer SD card. Open and list are `SAFE`, copy and eject `CAUTION`, erase
-  and mirror-with-delete `DESTRUCTIVE` with the volume name typed. Rules only
-  copy *to* a drive from folders you named; hud never opens or runs anything
-  from a drive on its own.
-- **Flashing:** boards that mount as a drive in bootloader mode (RP2040
-  `RPI-RP2`, ESP32-S3, micro:bit) are recognised, with "flash the latest
-  build" as one action.
-- **Serial:** list `/dev/tty.usbmodem*` and COM ports with the board named
-  (Arduino, ESP32, STM32 by USB vendor ID), open a serial monitor, and flash
-  through PlatformIO when it is installed.
-
-### 7. Background jobs and notifications
-
-On the sidecar and remote targets, jobs are the tmux sessions from step 4,
-which already persist; this step adds what tmux does not: progress where it
-can be read (copy sizes, flash stages), a system notification when a job
-finishes or fails, and cancelling from the palette. Work that runs on the
-host itself, such as copying to a drive, needs its own small runner,
-because nothing is installed there to keep it alive. Steps 1 and 6 both need
-this: eject waits on running jobs, and a flash should not tie up the
-console.
-
-### 8. Verify Linux and Windows
-
-The platform backends are written and unexercised. Each needs one session on a
-real host confirming power verbs, process enumeration, and app detection. Until
-then they should be treated as untested code that happens to compile. Portable
-mode makes Windows the priority.
-
-### 9. Remote GPU telemetry
-
-Directly unblocked by (2), and what makes the "unified compute telemetry" claim
+Directly unblocked by step 6, and what makes the "unified compute telemetry" claim
 honest rather than aspirational. `nvidia-smi --query-gpu=utilization.gpu,
 memory.used,memory.total --format=csv,noheader` over a multiplexed connection,
 sampled on its own interval, plotted as a braille sparkline. The point is
 watching VRAM when a sim workload launches — which is exactly the case that
 cannot be measured locally on Apple Silicon.
 
-### 10. Gerber export and manufacturing preflight
+### 14. Gerber export and manufacturing preflight
 
 The BOM half of the hardware pipeline is done; this is the other half. Export
 via `kicad-cli pcb export gerbers` when KiCad is present, zip the output, and
 run a preflight against the board summary already parsed from `.kicad_pcb` —
 copper layer count, unfootprinted parts, missing drill file. Unlike BOM
 extraction this genuinely needs KiCad installed, because Gerber generation is
-not something to reimplement. The zip can then go out through step 6.
+not something to reimplement. The zip can then go out through step 9.
 
-### 11. Docker via the socket
+### 15. Docker via the socket
 
 Replace CLI polling with the Unix socket, so container state streams rather
 than being sampled every five seconds. Also removes a process spawn per probe.
-Worth doing after (2) so the same code path serves a remote Docker host.
+Worth doing after step 6 so the same code path serves a remote Docker host.
 
-### 12. In-console project creation
+### 16. In-console project creation
 
 Projects are auto-derived or hand-written in YAML today. A creation form —
 name, root, pick repos, pick apps, pick containers — closes the loop so the
 console can define work as well as display it.
-
-### 13. The demo GIF
-
-`demo.tape` is ready (`brew install vhs && vhs demo.tape`); a moving demo is
-what a terminal tool needs most.
 
 ## Keys
 
