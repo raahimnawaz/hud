@@ -409,6 +409,17 @@ impl App {
                             crate::ui::sphere::Marker { lat, lon, online, linked: true }
                         })
                         .collect();
+                    // What the SSH probe found is what the runner and the
+                    // power commands go by.
+                    for mc in &m {
+                        if let Some(t) = mc.alias.as_ref().and_then(|a| self.targets.get_mut(a)) {
+                            t.online = mc.online.unwrap_or(false);
+                            if let Some(p) = mc.platform {
+                                t.platform = p;
+                            }
+                            t.detail = mc.detail.clone().unwrap_or_default();
+                        }
+                    }
                     self.machines = m;
                 }
             }
@@ -1234,7 +1245,13 @@ impl App {
                 None => ("◌", dim),
             };
             let name: String = m.name.chars().take(16).collect();
-            lines.push(Line::from(vec![Span::styled(format!(" {dot} "), st), Span::raw(format!("{name:<16}")), Span::styled(format!(" {}", m.source), dim)]));
+            // A host hud reaches over SSH says what it runs, or OFFLINE.
+            let note = match (&m.alias, m.online, m.platform) {
+                (Some(_), Some(true), Some(p)) => p.id().to_string(),
+                (Some(_), Some(false), _) => "OFFLINE".into(),
+                _ => m.source.to_string(),
+            };
+            lines.push(Line::from(vec![Span::styled(format!(" {dot} "), st), Span::raw(format!("{name:<16}")), Span::styled(format!(" {note}"), dim)]));
         }
         if self.machines.len() > 3 {
             if let Some(last) = lines.last_mut() {

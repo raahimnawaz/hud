@@ -11,6 +11,7 @@ use std::time::Duration;
 use wait_timeout::ChildExt;
 
 use crate::core::action::Completed;
+use crate::core::platform::Platform;
 use crate::core::portable;
 
 #[derive(Clone, Debug)]
@@ -39,6 +40,15 @@ impl Host {
             Host::Ssh { alias, .. } => {
                 let remote = argv.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
                 let mut out: Vec<String> = vec!["ssh".into()];
+                // ssh reads the account's ~/.ssh, not $HOME's. When hud runs
+                // with another home (a stick, a test), point ssh at that one,
+                // so hud's ssh never reads or writes the real ~/.ssh.
+                let home = portable::home();
+                let ssh_dir = home.join(".ssh");
+                if portable::account_home().is_some_and(|a| a != home) && ssh_dir.join("config").exists() {
+                    out.push("-F".into());
+                    out.push(ssh_dir.join("config").to_string_lossy().into_owned());
+                }
                 for opt in [
                     "BatchMode=yes".to_string(),
                     "StrictHostKeyChecking=accept-new".to_string(),
@@ -47,6 +57,7 @@ impl Host {
                     format!("ControlPath={}", portable::control_path()),
                     "ControlPersist=10m".to_string(),
                     "ServerAliveInterval=15".to_string(),
+                    format!("UserKnownHostsFile={}", ssh_dir.join("known_hosts").display()),
                 ] {
                     out.push("-o".into());
                     out.push(opt);
@@ -60,7 +71,30 @@ impl Host {
     }
 
     pub fn run(&self, argv: &[String], timeout: Duration) -> Completed {
+        if !self.is_local() {
+            ensure_ssh_dir();
+        }
         run_local(&self.wrap(argv), timeout)
+    }
+
+    /// Reach the host and read what it runs. Err says why it could not:
+    /// ssh's own last line (refused, timed out, permission denied).
+    pub fn probe(&self) -> Result<Platform, String> {
+        let r = self.run(&["uname".into(), "-s".into()], Duration::from_secs(8));
+        match r.code {
+            0 => Ok(match r.stdout.trim() {
+                "Darwin" => Platform::MacOS,
+                s if s.starts_with("MINGW") || s.starts_with("MSYS") || s.starts_with("CYGWIN") => Platform::Windows,
+                _ => Platform::Linux,
+            }),
+            127 => Err("ssh is not installed here".into()),
+            // 255 is ssh's own failure: the host was never reached.
+            255 => Err(last_line(&r.stderr).unwrap_or_else(|| "unreachable".into())),
+            // hud's own timeout: connected or not, it never answered.
+            _ if r.stderr.starts_with("timed out after") => Err(format!("no answer: {}", r.stderr.trim())),
+            // Reached, but no uname: Windows' own OpenSSH, with cmd as the shell.
+            _ => Ok(Platform::Windows),
+        }
     }
 
     pub fn spawn(&self, argv: &[String]) {
@@ -76,6 +110,23 @@ impl Host {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
+    }
+}
+
+fn last_line(s: &str) -> Option<String> {
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(String::from)
+}
+
+/// ssh wants its directory to exist for known_hosts and control sockets.
+fn ensure_ssh_dir() {
+    let d = portable::home().join(".ssh");
+    if !d.exists() {
+        let _ = std::fs::create_dir_all(&d);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+        }
     }
 }
 

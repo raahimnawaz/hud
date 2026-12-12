@@ -8,15 +8,22 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use crate::core::config::Config;
+use crate::core::host::Host;
+use crate::core::platform::Platform;
 use crate::core::portable;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Machine {
     pub name: String,
     pub host: String,
     pub port: u16,
     pub source: &'static str,
     pub online: Option<bool>,
+    /// For hosts in config.toml: the ssh alias hud reaches them by, what
+    /// they run once reached, and why not when they could not be.
+    pub alias: Option<String>,
+    pub platform: Option<Platform>,
+    pub detail: Option<String>,
 }
 
 /// Host aliases with their HostName/Port from an ssh config. Wildcard
@@ -80,6 +87,7 @@ pub fn tailscale_peers() -> Vec<Machine> {
                     port: 22,
                     source: "tailscale",
                     online: p["Online"].as_bool(),
+                    ..Default::default()
                 })
                 .collect()
         })
@@ -97,11 +105,11 @@ pub fn discover(cfg: &Config) -> Vec<Machine> {
     for h in &cfg.hosts {
         let (host, port) = ssh.iter().find(|(a, _, _)| a == &h.alias).map(|(_, h, p)| (h.clone(), *p)).unwrap_or((h.alias.clone(), 22));
         let name = if h.label.is_empty() { h.alias.clone() } else { h.label.clone() };
-        out.push(Machine { name, host, port, source: "hud", online: None });
+        out.push(Machine { name, host, port, source: "hud", alias: Some(h.alias.clone()), ..Default::default() });
     }
     for (alias, host, port) in ssh {
         if !out.iter().any(|m| m.name == alias) {
-            out.push(Machine { name: alias, host, port, source: "ssh", online: None });
+            out.push(Machine { name: alias, host, port, source: "ssh", ..Default::default() });
         }
     }
     // Running the tailscale CLI counts as running a tool on the host.
@@ -116,17 +124,35 @@ pub fn discover(cfg: &Config) -> Vec<Machine> {
 }
 
 /// Fill in `online` for every machine not already known. In parallel: one
-/// slow host must not hold up the rest.
+/// slow host must not hold up the rest. Hosts in config.toml are reached
+/// over SSH itself, which also says what they run; the rest only have their
+/// SSH port knocked on. Observe mode knocks only: running ssh writes
+/// known_hosts and control sockets.
 pub fn probe_all(ms: &mut [Machine]) {
+    let observing = portable::observing();
     let handles: Vec<_> = ms
         .iter()
         .map(|m| {
-            let (h, p, known) = (m.host.clone(), m.port, m.online);
-            std::thread::spawn(move || known.unwrap_or_else(|| reachable(&h, p)))
+            let (h, p, known, alias) = (m.host.clone(), m.port, m.online, m.alias.clone());
+            std::thread::spawn(move || -> (bool, Option<Platform>, Option<String>) {
+                if let Some(k) = known {
+                    return (k, None, None);
+                }
+                match alias.filter(|_| !observing) {
+                    Some(alias) => match (Host::Ssh { alias, allow_power: false }).probe() {
+                        Ok(pf) => (true, Some(pf), None),
+                        Err(why) => (false, None, Some(why)),
+                    },
+                    None => (reachable(&h, p), None, None),
+                }
+            })
         })
         .collect();
     for (m, h) in ms.iter_mut().zip(handles) {
-        m.online = Some(h.join().unwrap_or(false));
+        let (online, platform, detail) = h.join().unwrap_or((false, None, Some("probe failed".into())));
+        m.online = Some(online);
+        m.platform = platform;
+        m.detail = detail;
     }
 }
 

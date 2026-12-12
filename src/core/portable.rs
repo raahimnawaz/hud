@@ -83,6 +83,29 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default()
 }
 
+/// The account's own home, from the user database rather than $HOME. ssh
+/// reads ~/.ssh from here whatever $HOME says.
+#[cfg(unix)]
+pub fn account_home() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes into pw and buf, both live for the call, and
+    // sets out to &pw on success; pw_dir points into buf.
+    let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    let dir = unsafe { CStr::from_ptr(pw.pw_dir) };
+    Some(PathBuf::from(dir.to_string_lossy().into_owned()))
+}
+
+#[cfg(not(unix))]
+pub fn account_home() -> Option<PathBuf> {
+    None
+}
+
 pub fn state_dir() -> PathBuf {
     if let Some(s) = active() {
         return s.data();
@@ -100,7 +123,9 @@ pub fn control_path() -> String {
 pub fn control_path_for(stick: Option<&Stick>) -> String {
     match stick {
         Some(s) => s.ssh().join("cm-%C").to_string_lossy().into_owned(),
-        None => "~/.ssh/cm-%r@%h:%p".into(),
+        // %C is a hash of host, port and user: short enough for macOS's
+        // 104-byte socket path limit under most homes.
+        None => home().join(".ssh/cm-%C").to_string_lossy().into_owned(),
     }
 }
 
@@ -224,6 +249,8 @@ mod stick_tests {
         assert!(p.starts_with("/Volumes/HUD/hud-data/ssh/"), "{p}");
         // macOS caps socket paths near 104 bytes; %C keeps it short.
         assert!(p.ends_with("%C"));
-        assert!(control_path_for(None).starts_with("~/.ssh/"));
+        // Off a stick: hud's home, which ssh would not pick on its own when
+        // $HOME is not the account's home.
+        assert_eq!(control_path_for(None), home().join(".ssh/cm-%C").to_string_lossy());
     }
 }

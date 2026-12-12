@@ -309,7 +309,14 @@ fn apps(cfg: &Config, name: Option<&str>) -> Result<Value, String> {
 fn machines(cfg: &Config) -> Value {
     let mut ms = machines::discover(cfg);
     machines::probe_all(&mut ms);
-    json!({ "machines": ms.iter().map(|m| json!({ "name": m.name, "host": m.host, "port": m.port, "source": m.source, "online": m.online })).collect::<Vec<_>>() })
+    json!({ "machines": ms.iter().map(|m| {
+        let mut v = json!({ "name": m.name, "host": m.host, "port": m.port, "source": m.source, "online": m.online });
+        if m.alias.is_some() {
+            v["platform"] = json!(m.platform.map(|p| p.id()));
+            v["detail"] = json!(m.detail);
+        }
+        v
+    }).collect::<Vec<_>>() })
 }
 
 /// `text` with every path outside `roots` cut to its file name, wherever it
@@ -404,8 +411,18 @@ pub fn offered(cfg: &Config) -> Vec<Command> {
     let mut sys = SystemsPanel::new(cfg);
     sys.refresh();
     out.extend(sys.commands());
-    // Remote hosts are not probed here, so only this machine's.
-    out.extend(power_commands(&BTreeMap::from([("local".to_string(), Target::local())])));
+    // This machine, and each configured host that answers over SSH.
+    let mut targets = BTreeMap::from([("local".to_string(), Target::local())]);
+    let mut ms = machines::discover(cfg);
+    ms.retain(|m| m.alias.is_some());
+    machines::probe_all(&mut ms);
+    for m in ms {
+        let (Some(alias), Some(true)) = (m.alias, m.online) else { continue };
+        let allow_power = cfg.hosts.iter().any(|h| h.alias == alias && h.allow_power);
+        let platform = m.platform.unwrap_or(crate::core::platform::Platform::Linux);
+        targets.insert(alias.clone(), Target { host: crate::core::host::Host::Ssh { alias, allow_power }, platform, online: true, detail: String::new() });
+    }
+    out.extend(power_commands(&targets));
     out
 }
 
