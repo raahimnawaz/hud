@@ -62,3 +62,10 @@ fn big_repos_say_they_are_capped() {
     let s = hud(h.path(), "2");
     assert!(s.contains("first 5000 files"), "{s}");
 }
+
+#[test]
+fn folder_keys_do_not_reach_the_hidden_grid() {
+    let h = home();
+    let s = hud(h.path(), "2.v");
+    assert!(!s.contains("hidden shown"), "{s}");
+}

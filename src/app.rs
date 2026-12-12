@@ -583,7 +583,7 @@ impl App {
                 if hit(self.areas.pane) {
                     match (self.tab, self.term.as_mut()) {
                         (Tab::Terminal, Some(t)) => t.scroll_by(-3 * d),
-                        (Tab::Files, _) => self.files.move_by(0, d),
+                        (Tab::Files, _) => self.files_move(d),
                         _ => {}
                     }
                 } else {
@@ -607,15 +607,21 @@ impl App {
         self.dispatch(a);
     }
 
+    /// Up/down in the Files tab, for keys and the mouse wheel alike.
+    fn files_move(&mut self, d: i32) {
+        if self.files_by_tool {
+            let files = self.projects.selected().map(|p| p.files.clone()).unwrap_or_default();
+            self.bytool.move_by(&files, d)
+        } else {
+            self.files.move_by(0, d)
+        }
+    }
+
     fn move_sel(&mut self, d: i32) {
         match self.focus {
             Focus::Projects => self.projects.move_by(d),
             Focus::Pane => match self.tab {
-                Tab::Files if self.files_by_tool => {
-                    let files = self.projects.selected().map(|p| p.files.clone()).unwrap_or_default();
-                    self.bytool.move_by(&files, d)
-                }
-                Tab::Files => self.files.move_by(0, d),
+                Tab::Files => self.files_move(d),
                 _ => self.projects.move_by(d),
             },
             Focus::Systems => {
@@ -690,7 +696,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.focus == Focus::Pane && self.tab == Tab::Files {
+        if self.focus == Focus::Pane && self.tab == Tab::Files && !self.files_by_tool {
             match k.code {
                 KeyCode::Char('v') => {
                     self.files_by_tool = true;
