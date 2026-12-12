@@ -59,10 +59,21 @@ launched shell's command line, not into a background step.
 
 ![Files](docs/files.svg)
 
-Press `2` for an icon grid of the selected project's folder, with the disks
-it lives on underneath. Enter opens a folder or a file, ⌫ goes up, `.` shows
-hidden files, `o` reveals the file in Finder. Opening a file goes through the
-same confirmation and audit path as every other action.
+Press `2` for the selected project's files grouped by the program that uses
+them: KiCad boards, FreeCAD parts, Webots worlds, notebooks, source code by
+language, then a count of everything else. Each catalogue entry lists the
+file types it owns (`files: [kicad_sch, kicad_pcb, ...]`), so adding a tool
+to `apps.yaml` teaches hud its files too; your entries win over the
+catalogue's. The list comes from git (committed and new files, never ignored
+ones; 17 ms on a 182-file repo), newest first, capped at 5,000 files. Enter
+opens a group, and Enter on a file opens it in its own program (`open -a
+KiCad.app` on a Mac), or with the system opener if that program is not
+installed. Opening a file goes through the same confirmation and audit path
+as every other action.
+
+`v` switches to an icon grid of the folder, with the disks it lives on
+underneath: Enter opens a folder or a file, ⌫ goes up, `.` shows hidden
+files, `o` reveals the file in Finder.
 
 ![Terminal](docs/terminal.svg)
 
@@ -211,7 +222,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 41 tests, no KiCad or network required
+./run test           # 62 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -262,8 +273,8 @@ What is verified:
 - **The rest of portable mode:** Windows and Linux builds, code signing and
   a signed manifest, change with rollback, a measured cold start, and a run
   on a clean VM. See step 10.
-- **Agent access** (files by tool, JSON commands, an MCP server, agent
-  actions behind the owner's approval). Designed; steps 1–4.
+- **Agent access** (JSON commands, an MCP server, agent actions behind the
+  owner's approval). Designed; steps 2–4. Files by tool (step 1) is built.
 - **The sidecar VM, Nix environments, tmux sessions, drive and board
   management, background jobs.** Planned; see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
@@ -342,14 +353,14 @@ carries the SSH route home.
 
 ## Next steps
 
-Steps 1–4 make hud usable by an AI agent, under the same gates as its owner;
-they need nothing beyond this Mac. After them, the order puts what needs only
+Steps 1–4 make hud usable by an AI agent, under the same gates as its
+owner; they need nothing beyond this Mac. Step 1 is built. After them, the order puts what needs only
 software before what needs hardware, a second machine or money (step 10's
 signing needs an Apple Developer ID). Step 10 is partly built (marked
 below); the rest is not built yet. The design for steps 1–4 is in
 [docs/superpowers/specs](docs/superpowers/specs/2026-12-11-agent-access-design.md).
 
-### 1. Project files by tool
+### 1. Project files by tool (done)
 
 One view per project of its files, grouped by the program that uses them:
 KiCad boards, FreeCAD parts, Webots worlds, notebooks, and source code by
@@ -625,6 +636,7 @@ console can define work as well as display it.
 | `enter` | the palette, narrowed to the selected project or app |
 | `tab` | move between projects, the pane and systems |
 | `1` `2` `3` | the pane: detail, files, terminal (also F1–F3, or alt+1–3) |
+| `v` | in files: by tool, or the folder grid |
 | `ctrl+]` | leave the terminal |
 | `r` | refresh all |
 | `t` | cycle theme (`lattice`, `gotham`, `arc-reactor`, `matrix`, `electric`) |
