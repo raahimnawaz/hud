@@ -354,7 +354,10 @@ carries the SSH route home.
 ## Next steps
 
 Steps 1–4 make hud usable by an AI agent, under the same gates as its
-owner; they need nothing beyond this Mac. Step 1 is built. After them, the order puts what needs only
+owner; they need nothing beyond this Mac. Step 1 is built. Steps 17–20 (debug
+probes, firmware analysis, host posture, secret scanning) came later and sit
+at the end for now; 18–20 need only software and could move ahead of the
+hardware steps. After them, the order puts what needs only
 software before what needs hardware, a second machine or money (step 10's
 signing needs an Apple Developer ID). Step 10 is partly built (marked
 below); the rest is not built yet. The design for steps 1–4 is in
@@ -627,6 +630,69 @@ Worth doing after step 6 so the same code path serves a remote Docker host.
 Projects are auto-derived or hand-written in YAML today. A creation form —
 name, root, pick repos, pick apps, pick containers — closes the loop so the
 console can define work as well as display it.
+
+### 17. Debug probes with probe-rs
+
+A panel for attached debug probes (ST-Link, J-Link, CMSIS-DAP) and the
+microcontroller behind each, through `probe-rs` (`probe-rs list`, `probe-rs
+info`). Each probe becomes a target in the existing host → target → action
+flow, and probe-rs's operations map onto hud's gates:
+
+| Operation | Gate |
+|---|---|
+| list probes, chip info, readout-protection check where probe-rs supports it | `SAFE` |
+| read or dump flash | `CAUTION` (it copies the firmware off the board) |
+| erase, flash a build | `DESTRUCTIVE`, with the chip name typed |
+
+`probe-rs info` attaches to the target, which can halt a running core on
+some chips; whether "info" is truly harmless on a running board needs
+checking on real hardware before it is marked `SAFE`. This overlaps step 9's
+flashing and should share its "flash the latest build" action. Through steps
+2–4 an agent can list probes and read chip info; erase and flash always need
+the owner's typed confirmation. Needs: a probe and a board to test with.
+
+### 18. Firmware images in the Files tab: binwalk
+
+For `.bin`, `.elf`, `.uf2` and `.hex` files, an **Analyse** action runs
+binwalk v3 (the Rust rewrite; 3.1.0 in Homebrew) and shows what it finds:
+headers, embedded file systems, compressed blocks, and an entropy strip that
+marks high-entropy regions (likely encrypted or compressed). Extraction
+writes only to a folder hud makes under its own state directory, never next
+to the image and never on a stick's host. Read-only for the image itself, so
+`SAFE`. `.hex` and `.uf2` are converted to raw binary first, since binwalk
+reads raw images.
+
+### 19. Host posture checks, in Rust
+
+Checks done in hud itself, with no external programs, shown as a list of
+findings with the PID or path behind each:
+
+- service files that anyone can write (`/Library/LaunchDaemons`,
+  `/Library/LaunchAgents`, `~/Library/LaunchAgents`, `/etc/systemd/system`):
+  `std::fs` metadata;
+- `docker.sock` and its permissions and owner;
+- programs listening on `0.0.0.0` or `::`, mapped to their PIDs and names.
+  `sysinfo` has no socket list, so this needs libproc on macOS and
+  `/proc/net` on Linux, or a crate that wraps both (to check before writing
+  one: the state of the art moves).
+
+All read-only. In observe mode on a borrowed machine these checks still run,
+since they read metadata only, but their results stay on the screen and in
+the stick's log, never sent anywhere.
+
+### 20. Secret scanning of your own repos
+
+Run `gitleaks` or `trufflehog` over a project (its working tree and its git
+history) and list what they find, by file, line and rule. Read-only. Two
+rules:
+
+- **trufflehog runs with `--no-verification`.** Its verification step tests
+  each found credential against the live service, which sends your secrets
+  over the network; that is never read-only. gitleaks does not verify.
+- **Secrets are never shown or stored in full.** The screen, the audit log,
+  and the JSON and MCP output (steps 2–3) show the rule, file, line and the
+  first and last few characters only, so an agent can say where a leak is
+  without the leak passing through it.
 
 ## Keys
 
