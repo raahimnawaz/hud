@@ -41,8 +41,13 @@ fn tools() -> Value {
         })
     };
     json!([
-        tool("list_projects", "Every project hud knows: root, branch, uncommitted file count, ahead/behind, other checkouts, branches and detected stack (ros2, compose, pcb, sim...).", none.clone(), false),
-        tool("project_files", "One project's files grouped by the program that opens them (KiCad, FreeCAD, Webots, Jupyter, code by language), newest first, with size and modified time. Paths are relative to the project root.", project(true), false),
+        tool(
+            "list_projects",
+            "Every project hud knows: root, branch, uncommitted files (count, and up to 50 paths with their state), ahead/behind, other checkouts, branches and detected stack (ros2, compose, pcb, sim...).",
+            json!({ "type": "object", "properties": { "dirty_only": { "type": "boolean", "description": "Only projects with uncommitted files in the main repo or any other checkout" } } }),
+            false,
+        ),
+        tool("project_files", "One project's files grouped by the program that opens them (KiCad, FreeCAD, Webots, Jupyter, code by language), newest first, with a count per group, size, modified time and age in seconds. Paths are relative to the project root.", project(true), false),
         tool("project_bom", "The bill of materials read from a project's KiCad schematic: value, footprint, quantity and references per line, and parts missing a footprint.", project(true), false),
         tool(
             "list_apps",
@@ -138,7 +143,14 @@ impl Server<'_> {
         };
         let need = |key: &str| -> Result<String, String> { text(key)?.ok_or_else(|| format!("{key} is required")) };
         match tool {
-            "list_projects" => document("status", None, self.cfg),
+            "list_projects" => {
+                let dirty_only = match args.get("dirty_only") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(other) => return Err(format!("dirty_only must be true or false, not {other}")),
+                };
+                document("status", dirty_only.then_some("dirty"), self.cfg)
+            }
             "project_files" => document("files", Some(&need("project")?), self.cfg),
             "project_bom" => document("bom", Some(&need("project")?), self.cfg),
             "list_apps" => document("apps", text("app")?.as_deref(), self.cfg),

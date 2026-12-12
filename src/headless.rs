@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -58,7 +58,9 @@ pub fn enter_mode() -> bool {
 /// mistake.
 pub fn document(cmd: &str, name: Option<&str>, cfg: &Config) -> Result<Value, String> {
     let body = match (cmd, name) {
-        ("status", _) => status(cfg),
+        ("status", None) => status(cfg, false),
+        ("status", Some("dirty")) => status(cfg, true),
+        ("status", Some(other)) => return Err(format!("'{other}' is not a status filter; use: hud status [dirty] --json")),
         ("apps", n) => apps(cfg, n)?,
         ("machines", _) => machines(cfg),
         ("actions", None) => actions(cfg, None),
@@ -141,6 +143,9 @@ fn null_if_empty(s: &str) -> Value {
     if s.is_empty() { Value::Null } else { Value::from(s) }
 }
 
+/// Uncommitted files listed per repo; `dirty` always gives the full count.
+const CHANGES_LISTED: usize = 50;
+
 /// A repo or checkout; `root` makes a path inside the project relative.
 fn repo(r: &RepoState, root: Option<&Path>) -> Value {
     let path = match root.and_then(|root| r.path.strip_prefix(root).ok()) {
@@ -155,14 +160,18 @@ fn repo(r: &RepoState, root: Option<&Path>) -> Value {
         "ahead": r.ahead,
         "behind": r.behind,
         "dirty": r.dirty,
+        "changes": r.changes.iter().take(CHANGES_LISTED).map(|c| json!({ "path": c.path, "state": c.state, "staged": c.staged })).collect::<Vec<_>>(),
         "last_commit_age_s": r.age,
         "error": null_if_empty(&r.error),
     })
 }
 
-fn status(cfg: &Config) -> Value {
+/// Every project, or with `dirty_only` those with uncommitted files in the
+/// main repo or in any other checkout.
+fn status(cfg: &Config, dirty_only: bool) -> Value {
     let projects: Vec<Value> = scan(cfg, &Target::local())
         .iter()
+        .filter(|p| !dirty_only || p.dirty() > 0 || p.checkout_states.iter().any(|c| c.dirty > 0))
         .map(|p| {
             let state = if p.repos.iter().any(|r| !r.error.is_empty()) {
                 "error"
@@ -193,11 +202,13 @@ fn project_head(p: &Project) -> Value {
     json!({ "id": p.id, "name": p.name, "root": p.root.display().to_string() })
 }
 
-fn entry(f: &FileEntry) -> Value {
+fn entry(f: &FileEntry, now: SystemTime) -> Value {
     json!({
         "path": f.rel.to_string_lossy(),
         "size": f.size,
         "modified": f.modified.and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+        // Seconds ago, like `last_commit_age_s`; 0 for a clock running behind.
+        "modified_age_s": f.modified.map(|m| now.duration_since(m).map_or(0, |d| d.as_secs())),
     })
 }
 
@@ -211,6 +222,7 @@ fn files(cfg: &Config, p: &Project) -> Value {
             .find(|a| a.id == tool)
             .map_or(Value::Null, |a| Value::from(a.installed_path().is_some()))
     };
+    let now = SystemTime::now();
     let groups: Vec<Value> = listing
         .groups
         .iter()
@@ -219,14 +231,16 @@ fn files(cfg: &Config, p: &Project) -> Value {
                 "tool_id": g.tool_id,
                 "tool_name": g.tool_name,
                 "installed": installed(&g.tool_id),
-                "files": g.files.iter().map(entry).collect::<Vec<_>>(),
+                "count": g.files.len(),
+                "files": g.files.iter().map(|f| entry(f, now)).collect::<Vec<_>>(),
             })
         })
         .collect();
     json!({
         "project": project_head(p),
         "groups": groups,
-        "other": listing.other.iter().map(entry).collect::<Vec<_>>(),
+        "other_count": listing.other.len(),
+        "other": listing.other.iter().map(|f| entry(f, now)).collect::<Vec<_>>(),
         "truncated": listing.truncated,
         "note": if listing.note.is_empty() { Value::Null } else { Value::from(listing.note) },
     })

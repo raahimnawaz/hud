@@ -74,7 +74,30 @@ fn status_lists_projects_with_state() {
     assert_eq!(rover["branch"], "main");
     assert!(rover["tags"].as_array().unwrap().iter().any(|t| t == "pcb×1"), "{rover}");
     assert_eq!(rover["repos"][0]["branch"], "main");
+    assert_eq!(rover["repos"][0]["changes"], serde_json::json!([{ "path": "notes.txt", "state": "untracked", "staged": false }]));
     assert_eq!(project(&v, "wing")["state"], "clean");
+    assert_eq!(project(&v, "wing")["repos"][0]["changes"], serde_json::json!([]));
+}
+
+#[test]
+fn status_dirty_keeps_only_projects_with_uncommitted_files() {
+    let h = home();
+    let v = json(h.path(), &["status", "dirty", "--json"]);
+    let ids: Vec<&str> = v["projects"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["rover"]);
+    let out = run(h.path(), &["status", "clean", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn status_dirty_counts_a_dirty_checkout_of_a_clean_project() {
+    let h = home();
+    git(&h.path().join("wing"), &["worktree", "add", "-q", "-b", "side", "../wing-side"]);
+    std::fs::write(h.path().join("wing-side/draft.txt"), "x").unwrap();
+    let v = json(h.path(), &["status", "dirty", "--json"]);
+    let wing = project(&v, "wing");
+    assert_eq!(wing["dirty"], 0, "the main repo stays clean: {wing}");
+    assert_eq!(wing["checkouts"][0]["changes"][0]["path"], "draft.txt");
 }
 
 #[test]
@@ -87,10 +110,13 @@ fn files_are_grouped_by_tool_with_relative_paths() {
     assert_eq!(kicad["files"][0]["path"], "board.kicad_sch");
     assert!(kicad["files"][0]["size"].as_u64().unwrap() > 0);
     assert!(kicad["files"][0]["modified"].as_u64().is_some());
+    assert!(kicad["files"][0]["modified_age_s"].as_u64().unwrap() < 3600, "{kicad}");
+    assert_eq!(kicad["count"], 1);
     assert!(kicad["installed"].is_boolean());
     let code = groups.iter().find(|g| g["tool_id"] == "code").expect("code group");
     assert_eq!(code["files"][0]["path"], "src/main.rs");
     assert_eq!(v["other"][0]["path"], "notes.txt");
+    assert_eq!(v["other_count"], v["other"].as_array().unwrap().len());
     assert_eq!(v["truncated"], false);
 }
 

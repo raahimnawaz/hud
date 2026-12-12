@@ -164,7 +164,8 @@ The same reads, without the screen: each command scans once, prints one JSON
 document and exits, so a script or an AI agent can use hud from a shell.
 
 ```bash
-hud status --json              # projects: branch, dirty count, checkouts, tags
+hud status --json              # projects: branch, uncommitted files, checkouts, tags
+hud status dirty --json        # only projects with uncommitted files, in any checkout
 hud files rover --json         # rover's files grouped by the tool that opens them
 hud bom motor --json           # the KiCad BOM: lines, quantities, missing footprints
 hud apps --json                # installed and running tools
@@ -181,6 +182,12 @@ path outside the project roots is printed: actions carry no argv, and app
 install paths are left out. These commands only read: they run no actions
 and write nothing. On a stick, observe mode applies: tools' probes stay
 paused and `"mode"` says `"observe"`.
+
+Each repo and checkout in `status` lists its uncommitted files under
+`changes` (path, `state` such as `modified` or `untracked`, and `staged`),
+up to 50; `dirty` is always the full count. In `files`, each group carries a
+`count`, unassigned files an `other_count`, and every file `modified_age_s`
+(seconds ago) next to its `modified` time.
 
 On this Mac, across 20 real projects, `status` takes 0.9 s and the others
 under 0.05 s.

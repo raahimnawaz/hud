@@ -32,6 +32,18 @@ pub struct RepoState {
     pub age: Option<u64>,
     pub error: String,
     pub is_repo: bool,
+    /// The uncommitted files, as `git status` lists them.
+    pub changes: Vec<Change>,
+}
+
+/// One uncommitted file: its path inside the repo, what happened to it
+/// (`modified`, `added`, `deleted`, `renamed`, `conflict`, `untracked`) and
+/// whether that change is staged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub path: String,
+    pub state: &'static str,
+    pub staged: bool,
 }
 
 impl RepoState {
@@ -109,6 +121,43 @@ pub fn parse_status_v2(out: &str) -> (String, u32, u32, u32) {
     (branch, ahead, behind, dirty)
 }
 
+/// The file lines of `git status --porcelain=v2`. Paths may hold spaces, so
+/// each kind of line is split into exactly its own number of fields.
+pub fn parse_changes(out: &str) -> Vec<Change> {
+    out.lines()
+        .filter_map(|line| {
+            let fields = |n: usize| line.splitn(n, ' ').collect::<Vec<_>>();
+            let (xy, path, state) = match line.get(..2)? {
+                "? " => ("..", line[2..].to_string(), "untracked"),
+                "1 " => {
+                    let f = fields(9);
+                    let xy = *f.get(1)?;
+                    let state = if xy.contains('D') {
+                        "deleted"
+                    } else if xy.starts_with('A') {
+                        "added"
+                    } else {
+                        "modified"
+                    };
+                    (xy, f.get(8)?.to_string(), state)
+                }
+                // `path<TAB>original path`: the new name is the one on disk.
+                "2 " => {
+                    let f = fields(10);
+                    (*f.get(1)?, f.get(9)?.split('\t').next()?.to_string(), "renamed")
+                }
+                "u " => {
+                    let f = fields(11);
+                    (*f.get(1)?, f.get(10)?.to_string(), "conflict")
+                }
+                _ => return None,
+            };
+            let staged = state != "untracked" && state != "conflict" && !xy.starts_with('.');
+            Some(Change { path, state, staged })
+        })
+        .collect()
+}
+
 pub fn parse_branches(out: &str, now: u64) -> Vec<Branch> {
     out.lines()
         .filter_map(|l| {
@@ -146,6 +195,7 @@ fn inspect(path: &Path, target: &Target) -> RepoState {
         return s;
     }
     (s.branch, s.ahead, s.behind, s.dirty) = parse_status_v2(&r.stdout);
+    s.changes = parse_changes(&r.stdout);
     let log = target.host.run(&git(path, &["log", "-1", "--format=%ct"]), Duration::from_secs(8));
     if let Ok(t) = log.stdout.trim().parse::<u64>() {
         s.age = Some(now().saturating_sub(t));
@@ -567,6 +617,31 @@ mod tests {
     fn status_v2() {
         let out = "# branch.oid abc\n# branch.head main\n# branch.ab +2 -1\n1 .M N... x\n? new\n";
         assert_eq!(parse_status_v2(out), ("main".into(), 2, 1, 2));
+    }
+
+    #[test]
+    fn changes_name_each_file_and_keep_spaces() {
+        let out = "# branch.head main\n\
+            1 .M N... 100644 100644 100644 a b src/my file.rs\n\
+            1 A. N... 000000 100644 100644 a b new.rs\n\
+            1 .D N... 100644 100644 000000 a b gone.rs\n\
+            2 R. N... 100644 100644 100644 a b R100 to name.rs\tfrom.rs\n\
+            u UU N... 100644 100644 100644 100644 a b c both.rs\n\
+            ? notes.txt\n";
+        let c = parse_changes(out);
+        let got: Vec<(&str, &str, bool)> = c.iter().map(|c| (c.path.as_str(), c.state, c.staged)).collect();
+        assert_eq!(
+            got,
+            [
+                ("src/my file.rs", "modified", false),
+                ("new.rs", "added", true),
+                ("gone.rs", "deleted", false),
+                ("to name.rs", "renamed", true),
+                ("both.rs", "conflict", false),
+                ("notes.txt", "untracked", false),
+            ]
+        );
+        assert_eq!(c.len() as u32, parse_status_v2(out).3, "one change per counted line");
     }
 
     #[test]

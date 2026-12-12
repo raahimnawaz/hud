@@ -215,6 +215,17 @@ fn audit_tail_returns_recent_lines_without_outside_paths() {
 }
 
 #[test]
+fn list_projects_can_keep_only_dirty_ones() {
+    let h = home();
+    let mut s = Server::start(h.path(), &[]);
+    assert_eq!(s.tool("list_projects", json!({ "dirty_only": true }))["projects"], json!([]));
+    std::fs::write(h.path().join("rover/new.txt"), "x").unwrap();
+    // A different argument is a different cache entry, so this rescans.
+    let v = s.tool("list_projects", json!({ "dirty_only": false }));
+    assert_eq!(v["projects"][0]["repos"][0]["changes"][0]["path"], "new.txt", "{v}");
+}
+
+#[test]
 fn reads_are_cached_for_a_few_seconds() {
     let h = home();
     let mut s = Server::start(h.path(), &[]);
