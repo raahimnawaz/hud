@@ -368,7 +368,8 @@ What is verified:
 - **Docker socket streaming.** Container data comes from the `docker` CLI, not
   the socket. Fine at a 5-second interval; not "streaming".
 - **SSH hosts** run against a live sshd in the tests (a throwaway one on
-  127.0.0.1 with its own keys); a real remote machine is still to come.
+  127.0.0.1 with its own keys) and against the reference workstation:
+  WSL 2 on a Windows PC, reached over Tailscale.
 - **Linux and Windows platform backends** are written against documented
   behaviour and have not been run on real hosts.
 - **Gerber export / manufacturing packaging.**
@@ -537,7 +538,7 @@ tailscale = false      # leave Tailscale peers off the list
 processes = "apps"     # list only the processes of apps hud knows
 ```
 
-### 6. SSH against a live host (built; the real workstation is next)
+### 6. SSH against a live host (done)
 
 Hosts in `config.toml` are reached over SSH, show what they run, take
 power actions behind the typed alias and `allow_power`, and read
@@ -546,8 +547,12 @@ against a throwaway sshd on 127.0.0.1: the platform read, the control
 master reused (a warm `ssh workstation true` averages 5.5 ms), and a host
 taken down marked offline without an error.
 
-Still to run: the reference workstation, `sshd` inside WSL 2 reached over
-Tailscale. Tailscale specifically, because WSL 2 sits behind NAT and the
+On the reference workstation, `sshd` inside WSL 2 reached over Tailscale
+from a Mac, hud reads the host as `linux`, a warm `ssh workstation true`
+takes a median 23 ms (19–28 ms over 30 runs; the 20 ms target assumed a
+LAN, and this goes over Tailscale), and shutting WSL down turns the row
+`OFFLINE` with ssh's reason. One machine found under several names (hud's
+config, `~/.ssh/config`, Tailscale) is listed once. Tailscale specifically, because WSL 2 sits behind NAT and the
 alternative is a `netsh interface portproxy` rule and a forwarded router
 port, which is worse security for more work. For portable mode this is the
 fallback when a machine allows nothing to run locally: the stick only

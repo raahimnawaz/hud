@@ -109,19 +109,32 @@ pub fn discover(cfg: &Config) -> Vec<Machine> {
     }
     for (alias, host, port) in ssh {
         // A labelled hud host is listed under its label: match the alias too.
-        if !out.iter().any(|m| m.name == alias || m.alias.as_deref() == Some(alias.as_str())) {
-            out.push(Machine { name: alias, host, port, source: "ssh", ..Default::default() });
+        let m = Machine { name: alias.clone(), host, port, source: "ssh", ..Default::default() };
+        if !out.iter().any(|o| o.alias.as_deref() == Some(alias.as_str())) && !already_listed(&out, &m) {
+            out.push(m);
         }
     }
     // Running the tailscale CLI counts as running a tool on the host.
     if !portable::observing() && cfg.tailscale {
         for p in tailscale_peers() {
-            if !out.iter().any(|m| m.name.eq_ignore_ascii_case(&p.name)) {
+            if !already_listed(&out, &p) {
                 out.push(p);
             }
         }
     }
     out
+}
+
+/// One machine can come from hud's config, ~/.ssh/config and Tailscale
+/// under different names. The first one listed keeps it: hud's own hosts
+/// come first and are the ones probed over SSH. Same machine = same name,
+/// same address and port, or a host that is the other's MagicDNS name.
+fn already_listed(out: &[Machine], m: &Machine) -> bool {
+    let first_label = |h: &str| h.split('.').next().unwrap_or("").to_ascii_lowercase();
+    out.iter().any(|o| {
+        o.name.eq_ignore_ascii_case(&m.name)
+            || (!o.host.is_empty() && o.port == m.port && (o.host.eq_ignore_ascii_case(&m.host) || first_label(&o.host) == m.name.to_ascii_lowercase() || first_label(&m.host) == o.name.to_ascii_lowercase()))
+    })
 }
 
 /// Fill in `online` for every machine not already known. In parallel: one
@@ -195,6 +208,23 @@ mod tests {
         let text = "Host *\n  ServerAliveInterval 30\nHost pi robot\n  HostName 10.0.0.5\n  Port 2222\nHost devbox\n  HostName=dev.example.com\n";
         let h = parse_ssh_config(text);
         assert_eq!(h, vec![("pi".into(), "10.0.0.5".into(), 2222), ("robot".into(), "10.0.0.5".into(), 2222), ("devbox".into(), "dev.example.com".into(), 22)]);
+    }
+
+    #[test]
+    fn one_machine_under_two_names_is_listed_once() {
+        let hud = Machine { name: "workstation".into(), host: "100.124.193.59".into(), port: 22, source: "hud", alias: Some("workstation".into()), ..Default::default() };
+        let mut out = vec![hud];
+        let peer = |name: &str, ip: &str| Machine { name: name.into(), host: ip.into(), port: 22, source: "tailscale", ..Default::default() };
+        // The same box by its Tailscale name: same address.
+        assert!(already_listed(&out, &peer("desktop-8a6p6dr-wsl", "100.124.193.59")));
+        // A different box.
+        assert!(!already_listed(&out, &peer("desktop-8a6p6dr", "100.124.102.46")));
+        // An ssh alias whose HostName is the peer's MagicDNS name.
+        out.push(Machine { name: "rig".into(), host: "lab-pi.tail1234.ts.net".into(), port: 22, source: "ssh", ..Default::default() });
+        assert!(already_listed(&out, &peer("lab-pi", "100.64.0.9")));
+        // Same address, another port: another sshd, kept.
+        let other_port = Machine { port: 2222, ..peer("desktop-8a6p6dr-wsl", "100.124.193.59") };
+        assert!(!already_listed(&out, &other_port));
     }
 
     #[test]
