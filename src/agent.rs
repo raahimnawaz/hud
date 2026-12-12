@@ -12,16 +12,46 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::core::action::{Action, Danger};
+use crate::core::action::{Action, Command, Danger};
 use crate::core::config::Config;
 use crate::core::portable;
 
 pub fn socket_path() -> PathBuf {
     portable::state_dir().join("hud.sock")
+}
+
+/// The tag on the few commands an agent may run unasked: reveal a project
+/// in the file manager, launch an app, and apps.yaml actions their owner
+/// marked `danger: safe`. Everything else is at least CAUTION for an agent:
+/// engage opens a terminal and sources the project's own scripts, VS Code
+/// can run tasks on open, and an unmarked apps.yaml action runs any argv.
+pub const AGENT_SAFE: &str = "agent-safe";
+
+/// The one command with this id, as an agent's action: marked as the
+/// agent's, and raised to CAUTION unless it is tagged agent-safe. Two
+/// commands with one id is an error, not a choice.
+pub fn resolve(cmds: Vec<Command>, id: &str) -> Result<Action, String> {
+    let mut hits = cmds.into_iter().filter(|c| c.id == id);
+    let (Some(cmd), None) = (hits.next(), hits.next()) else {
+        return Err(format!("hud offers no single action {id:?}; list_actions gives the ids"));
+    };
+    let mut action = cmd.action;
+    action.agent = true;
+    if !cmd.tags.iter().any(|t| t == AGENT_SAFE) {
+        action.danger = action.danger.max(Danger::Caution);
+    }
+    Ok(action)
+}
+
+/// A stand-in for the audit log when the id named nothing hud offers.
+pub fn unknown(id: &str) -> Action {
+    let mut a = Action::from_vec(format!("unknown action {id}"), vec![], Danger::Safe);
+    a.agent = true;
+    a
 }
 
 /// Whether an agent's action waits for the owner: CAUTION and DESTRUCTIVE
@@ -35,6 +65,9 @@ pub fn needs_owner(action: &Action, cfg: &Config) -> bool {
 pub struct Request {
     pub id: String,
     pub reply: Sender<Value>,
+    /// When it reached the window: its lapse clock starts here, not when
+    /// it is shown, so a request queued behind another cannot outlive it.
+    pub at: Instant,
 }
 
 /// Removes the socket when the window exits.
@@ -80,7 +113,7 @@ fn answer<M>(stream: UnixStream, tx: Sender<M>, wrap: fn(Request) -> M) {
     let reply = match serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("id").and_then(Value::as_str).map(String::from)) {
         Some(id) => {
             let (reply, answer) = std::sync::mpsc::channel();
-            if tx.send(wrap(Request { id, reply })).is_err() {
+            if tx.send(wrap(Request { id, reply, at: Instant::now() })).is_err() {
                 return;
             }
             match answer.recv() {
@@ -88,7 +121,12 @@ fn answer<M>(stream: UnixStream, tx: Sender<M>, wrap: fn(Request) -> M) {
                 Err(_) => return,
             }
         }
-        None => json!({ "outcome": "refused", "message": "expected {\"id\": \"<action id>\"}" }),
+        // Logged by the window like any unknown id.
+        None => {
+            let (reply, answer) = std::sync::mpsc::channel();
+            let _ = tx.send(wrap(Request { id: "(malformed request)".into(), reply, at: Instant::now() }));
+            answer.recv().unwrap_or_else(|_| json!({ "outcome": "refused", "message": "expected {\"id\": \"<action id>\"}" }))
+        }
     };
     let mut w = &stream;
     let _ = writeln!(w, "{reply}");

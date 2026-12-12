@@ -585,7 +585,7 @@ pub fn commands_for(p: &Project) -> Vec<Command> {
         title: format!("Reveal {} in Finder", p.name),
         subtitle: root.clone(),
         action: Action::from_vec("Reveal", vec!["open".into(), root], Danger::Safe).detached(),
-        tags: vec!["project".into(), "finder".into(), p.id.clone()],
+        tags: vec!["project".into(), "finder".into(), p.id.clone(), crate::agent::AGENT_SAFE.into()],
     });
     out
 }

@@ -447,7 +447,7 @@ impl SystemsPanel {
         for a in self.apps.iter().filter(|a| a.status != Status::Absent) {
             if a.status != Status::Running {
                 if let Some(action) = a.launch_action() {
-                    out.push(Command { id: format!("systems.open.{}", a.id), title: format!("Launch {}", a.name), subtitle: "not running".into(), action, tags: vec!["app".into(), "launch".into(), a.id.clone()] });
+                    out.push(Command { id: format!("systems.open.{}", a.id), title: format!("Launch {}", a.name), subtitle: "not running".into(), action, tags: vec!["app".into(), "launch".into(), a.id.clone(), crate::agent::AGENT_SAFE.into()] });
                 }
             }
             if let (Status::Running, Some(p)) = (&a.status, &a.proc) {
@@ -469,12 +469,18 @@ impl SystemsPanel {
             for extra in &a.actions {
                 if let Some(av) = argv(extra.get("exec")) {
                     let title = s(extra, "title").unwrap_or_else(|| "action".into());
+                    let declared = s(extra, "danger");
+                    let mut tags = vec!["app".into(), a.id.clone()];
+                    // Only an action its owner marked safe runs for an agent unasked.
+                    if declared.as_deref().is_some_and(|d| d.eq_ignore_ascii_case("safe")) {
+                        tags.push(crate::agent::AGENT_SAFE.into());
+                    }
                     out.push(Command {
                         id: format!("systems.{}.{}", a.id, s(extra, "key").unwrap_or_else(|| "x".into())),
                         title: format!("{}: {}", a.name, title),
                         subtitle: av.join(" ").chars().take(60).collect(),
-                        action: Action::from_vec(title, av, Danger::parse(s(extra, "danger").as_deref())).detached(),
-                        tags: vec!["app".into(), a.id.clone()],
+                        action: Action::from_vec(title, av, Danger::parse(declared.as_deref())).detached(),
+                        tags,
                     });
                 }
             }

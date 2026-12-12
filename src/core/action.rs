@@ -23,12 +23,13 @@ impl Danger {
         }
     }
 
-    /// From an apps.yaml `danger:` value; anything unrecognised is SAFE.
+    /// From an apps.yaml `danger:` value. Absent is SAFE; a value hud does
+    /// not know, such as a typo, is CAUTION rather than SAFE.
     pub fn parse(s: Option<&str>) -> Self {
         match s.map(str::to_ascii_lowercase).as_deref() {
-            Some("caution") => Danger::Caution,
+            None | Some("safe") => Danger::Safe,
             Some("destructive") => Danger::Destructive,
-            _ => Danger::Safe,
+            Some(_) => Danger::Caution,
         }
     }
 }

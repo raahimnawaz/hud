@@ -29,9 +29,10 @@ fn rig(agent_config: &str) -> Rig {
 
 fn apps_yaml(safe: &Path, risky: &Path) -> String {
     format!(
-        "- id: probe\n  name: PROBE\n  detect: {{always: true}}\n  actions:\n    - {{key: s, title: touch safe, exec: [touch, {}]}}\n    - {{key: c, title: touch risky, danger: caution, exec: [touch, {}]}}\n",
+        "- id: probe\n  name: PROBE\n  detect: {{always: true}}\n  actions:\n    - {{key: s, title: touch safe, danger: safe, exec: [touch, {}]}}\n    - {{key: c, title: touch risky, danger: caution, exec: [touch, {}]}}\n    - {{key: u, title: touch unmarked, exec: [touch, {}.unmarked]}}\n",
         safe.display(),
-        risky.display()
+        risky.display(),
+        safe.display()
     )
 }
 
@@ -148,6 +149,10 @@ fn unknown_ids_are_refused() {
     let res = agent(&r.home, &[], "rm -rf /");
     assert_eq!(res["isError"], true, "{res}");
     assert!(res["content"][0]["text"].as_str().unwrap().contains("list_actions"), "{res}");
+    let log = audit(&r.home);
+    assert_eq!(log.len(), 1, "refusals are logged too: {log:?}");
+    assert_eq!(log[0]["actor"], "agent");
+    assert!(log[0]["outcome"].as_str().unwrap().starts_with("refused"), "{log:?}");
 }
 
 #[test]
@@ -168,7 +173,7 @@ fn observe_mode_refuses_everything() {
 #[test]
 fn the_window_runs_a_risky_action_once_the_owner_presses_y() {
     let r = rig("");
-    let w = window(&r, 4, "y");
+    let w = window(&r, 4, "Y");
     let mode = std::fs::metadata(socket(&r.home)).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "socket mode {mode:o}");
     let res = agent(&r.home, &[], "systems.probe.c");
@@ -255,4 +260,65 @@ fn a_cancelled_confirm_runs_nothing() {
     assert!(!appears(&r.risky));
     let log = audit(&r.home);
     assert_eq!((log[0]["actor"].as_str(), log[0]["outcome"].as_str()), (Some("owner"), Some("cancelled")), "{log:?}");
+}
+
+#[test]
+fn a_lowercase_y_does_not_approve_an_agent_request() {
+    let r = rig("");
+    let w = window(&r, 3, "y");
+    let res = agent(&r.home, &[], "systems.probe.c");
+    screen(w);
+    assert_ne!(outcome(&res), "done", "{res}");
+    assert!(!appears(&r.risky));
+}
+
+#[test]
+fn an_action_not_marked_safe_waits_for_the_owner() {
+    let r = rig("");
+    let res = agent(&r.home, &[], "systems.probe.u");
+    assert_eq!(outcome(&res), "refused", "an apps.yaml action without danger: safe is CAUTION for agents: {res}");
+    assert!(!appears(&r.safe.with_extension("unmarked")));
+}
+
+#[test]
+fn engaging_a_project_waits_for_the_owner() {
+    let r = rig("");
+    std::fs::write(r.home.join(".config/hud/config.toml"), "[projects]\nroots = [\"~\"]\n").unwrap();
+    let repo = r.home.join("rover");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status().unwrap().success());
+    let res = agent(&r.home, &[], "projects.engage.rover");
+    assert_eq!(outcome(&res), "refused", "engage opens a terminal and sources scripts: {res}");
+}
+
+#[test]
+fn a_request_that_waited_in_the_queue_lapses_on_time() {
+    let r = rig("[agent]\ntimeout = 2\n");
+    let w = window(&r, 3, "");
+    let first = std::thread::spawn({
+        let home = r.home.clone();
+        move || agent(&home, &[], "systems.probe.c")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let second = agent(&r.home, &[], "systems.probe.c");
+    screen(w);
+    assert_eq!(outcome(&first.join().unwrap()), "timed out");
+    assert_eq!(outcome(&second), "timed out", "its clock started when it arrived: {second}");
+    assert!(!appears(&r.risky));
+}
+
+#[test]
+fn an_unknown_danger_is_not_safe() {
+    let r = rig("");
+    std::fs::write(
+        r.home.join(".config/hud/apps.yaml"),
+        format!("- id: probe\n  name: PROBE\n  detect: {{always: true}}\n  actions:\n    - {{key: t, title: typo, danger: destuctive, exec: [touch, {}]}}\n", r.risky.display()),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hud"));
+    cmd.args(["actions", "--json"]);
+    base(&mut cmd, &r.home);
+    let v: Value = serde_json::from_slice(&cmd.output().unwrap().stdout).unwrap();
+    let a = v["actions"].as_array().unwrap().iter().find(|a| a["id"] == "systems.probe.t").unwrap().clone();
+    assert_eq!(a["danger"], "CAUTION", "{a}");
 }

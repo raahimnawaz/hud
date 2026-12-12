@@ -206,13 +206,41 @@ The tools are `list_projects`, `project_files`, `project_bom`, `list_apps`,
 `list_machines`, `list_actions` and `audit_tail` (the last lines of the
 audit log, without the error text, which can quote any path). Each returns
 the same document as the matching JSON command, and any path outside the
-project roots is cut to its file name wherever it appears.
-All of them are reads: an agent can see what hud offers but cannot run any
-of it yet (that is step 4, behind the owner's approval). A burst of calls
-reuses one scan for 5 s. Requests are answered one at a time, so a
-`list_machines` waiting on a slow host holds up the next call. The protocol is written by hand, about 200
-lines, so the binary stays small enough for a stick and needs no async
-runtime.
+project roots is cut to its file name wherever it appears. A burst of
+calls reuses one scan for 5 s. Requests are answered one at a time, so a
+`list_machines` waiting on a slow host, or a `run_action` waiting for
+your answer, holds up the next call. The protocol is written by hand, so
+the binary stays small enough for a stick and needs no async runtime.
+
+### Agent actions, with your approval
+
+One more tool, `run_action`, runs an action hud offers, by its id from
+`list_actions`; never a free-form command, never the built-in terminal.
+
+- **Unasked:** revealing a project in the file manager, launching an app,
+  and `apps.yaml` actions you marked `danger: safe`.
+- **Asked, in the open hud window:** everything else, including engage
+  (it opens a terminal and sources the project's own scripts) and VS Code
+  (it can run tasks on open). The request appears in magenta with the
+  exact command. Approve with a capital `Y`, or by typing `CONFIRM` for a
+  DESTRUCTIVE action; `esc` denies. Keys in the dialog's first second are
+  ignored, and it never opens while you are typing in the shell. With no
+  hud window open, the request is refused.
+- **Refused:** everything, in observe mode.
+
+Every request is in the audit log with `"actor": "agent"`, refusals and
+unknown ids included, and the sphere pulses magenta while an agent's
+action runs. The window listens on an owner-only socket and runs its own
+copy of the action it looks up, so nothing sent to it can name a command.
+
+```toml
+[agent]
+approval = "all"   # SAFE actions wait for you too
+timeout = 120      # seconds a request waits before it lapses
+```
+
+hud's config folder is trusted: an agent that can write `~/.config/hud`
+can change what hud offers, so don't give it write access there.
 
 ---
 
@@ -280,7 +308,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 118 tests, no KiCad or network required
+./run test           # 139 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -333,7 +361,7 @@ What is verified:
   on a clean VM. See step 10.
 - **Agent access:** files by tool (step 1), the JSON commands (step 2) and
   the MCP server (step 3) are built; agent actions behind the owner's
-  approval (step 4) are designed.
+  approval (step 4) are built.
 - **The sidecar VM, Nix environments, tmux sessions, drive and board
   management, background jobs.** Planned; see Next steps.
 - **The demo GIF.** `demo.tape` is ready; `brew install vhs && vhs demo.tape`.
@@ -456,7 +484,7 @@ stick and free of an async runtime.
 
 Done when: Claude Code lists hud's tools and gets the same JSON as step 2.
 
-### 4. Agent actions, with the owner's approval
+### 4. Agent actions, with the owner's approval (done)
 
 What hud adds over an agent's own shell is the gate. An agent may run only
 the actions hud already offers, by id; never a free-form command, never the

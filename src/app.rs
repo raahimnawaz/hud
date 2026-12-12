@@ -98,8 +98,17 @@ enum Modal {
 /// An agent waiting on the owner's answer.
 struct Waiting {
     reply: Sender<Value>,
+    /// When the request reached the window; it lapses `agent_timeout` later.
     since: Instant,
+    /// When the dialog appeared. Keys in its first second are ignored, so a
+    /// key meant for something else cannot answer it.
+    shown: Instant,
 }
+
+/// Agent requests waiting at once beyond this are refused.
+const AGENT_QUEUE: usize = 8;
+/// How long a new agent dialog ignores keys.
+const AGENT_ARMING: Duration = Duration::from_secs(1);
 
 struct Notice {
     text: String,
@@ -158,6 +167,8 @@ pub struct App {
     agent_queue: VecDeque<agent::Request>,
     /// Holds the agent socket open; dropping it removes the socket.
     _agent_socket: Option<agent::Listening>,
+    /// The owner was told an agent is waiting while the shell had the keys.
+    agent_nagged: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -267,10 +278,14 @@ impl App {
             started: Instant::now(),
             agent_queue: VecDeque::new(),
             _agent_socket: agent_socket,
+            agent_nagged: false,
             areas: Areas::default(),
             cfg,
         };
         app.sphere.accent = Self::sphere_colour(&app.cfg, app.theme);
+        if app._agent_socket.is_none() {
+            app.notify("Agent requests are off here: another hud window takes them, or hud could not make its socket", true);
+        }
         if !app.cfg.skip_boot {
             app.boot = Some(Boot { lines: app.boot_lines(), shown: 0, next: Instant::now() + Duration::from_millis(250), done_at: None });
         }
@@ -375,6 +390,9 @@ impl App {
                     self.pending = self.pending.saturating_sub(1);
                 }
                 Msg::Done { action, target, result, reply } => self.finish(action, &target, result, reply),
+                Msg::Agent(r) if self.agent_queue.len() >= AGENT_QUEUE => {
+                    let _ = r.reply.send(json!({ "outcome": "refused", "message": "too many agent requests are already waiting" }));
+                }
                 Msg::Agent(r) => self.agent_queue.push_back(r),
                 Msg::Vitals(v) => self.vitals = v,
                 Msg::Machines(m) => {
@@ -493,23 +511,41 @@ impl App {
         let limit = Duration::from_secs(self.cfg.agent_timeout);
         if matches!(&self.modal, Some(Modal::Confirm { agent: Some(w), .. }) if w.since.elapsed() >= limit) {
             if let Some(Modal::Confirm { action, agent: Some(w), .. }) = self.modal.take() {
-                self.audit.record(&action, &self.target_label(&action), "timed out", None, "");
-                let _ = w.reply.send(json!({ "outcome": "timed out", "message": format!("the owner did not answer within {} s; nothing ran", self.cfg.agent_timeout) }));
-                self.sphere.set_state(SphereState::Idle);
-                self.notify(format!("Agent request lapsed: {}", action.title), true);
+                self.lapse(&action, w.reply);
             }
+        }
+        // Requests that aged out while queued lapse unseen.
+        while self.agent_queue.front().is_some_and(|r| r.at.elapsed() >= limit) {
+            let r = self.agent_queue.pop_front().unwrap();
+            let action = agent::resolve(self.all_commands(), &r.id).unwrap_or_else(|_| agent::unknown(&r.id));
+            self.lapse(&action, r.reply);
         }
         // Wait for the first scans so the list holds the apps, but not for ever.
         if self.modal.is_some() || (!self.scans_done() && self.started.elapsed() < Duration::from_secs(10)) {
             return;
         }
-        let Some(req) = self.agent_queue.pop_front() else { return };
-        let Some(cmd) = self.unique_commands().into_iter().find(|c| c.id == req.id) else {
-            let _ = req.reply.send(json!({ "outcome": "refused", "message": format!("this hud window offers no action {}", req.id) }));
+        if self.agent_queue.is_empty() {
             return;
+        }
+        // Never pop a dialog up under the owner's typing in the shell.
+        let in_shell = self.focus == Focus::Pane && self.tab == Tab::Terminal && self.term.as_ref().is_some_and(|t| !t.exited());
+        if in_shell {
+            if !self.agent_nagged {
+                self.agent_nagged = true;
+                self.notify("An agent is waiting for an answer · ctrl+] to see it", true);
+            }
+            return;
+        }
+        self.agent_nagged = false;
+        let req = self.agent_queue.pop_front().unwrap();
+        let action = match agent::resolve(self.all_commands(), &req.id) {
+            Ok(a) => a,
+            Err(msg) => {
+                self.audit.record(&agent::unknown(&req.id), &self.target_label(&agent::unknown(&req.id)), "refused: unknown action id", None, "");
+                let _ = req.reply.send(json!({ "outcome": "refused", "message": msg }));
+                return;
+            }
         };
-        let mut action = cmd.action;
-        action.agent = true;
         let target = self.target_label(&action);
         if self.observe {
             self.audit.record(&action, &target, "blocked: observe mode", None, "");
@@ -529,7 +565,14 @@ impl App {
         if action.danger == Danger::Destructive {
             self.sphere.set_state(SphereState::PowerArmed);
         }
-        self.modal = Some(Modal::Confirm { action, gate, input: String::new(), agent: Some(Waiting { reply: req.reply, since: Instant::now() }) });
+        self.modal = Some(Modal::Confirm { action, gate, input: String::new(), agent: Some(Waiting { reply: req.reply, since: req.at, shown: Instant::now() }) });
+    }
+
+    fn lapse(&mut self, action: &Action, reply: Sender<Value>) {
+        self.audit.record(action, &self.target_label(action), "timed out", None, "");
+        let _ = reply.send(json!({ "outcome": "timed out", "message": format!("the owner did not answer within {} s; nothing ran", self.cfg.agent_timeout) }));
+        self.sphere.set_state(SphereState::Idle);
+        self.notify(format!("Agent request lapsed: {}", action.title), true);
     }
 
     fn run(&mut self, action: Action) {
@@ -908,6 +951,13 @@ impl App {
             },
             Modal::Confirm { action, gate, mut input, agent } => {
                 let target = self.target_label(&action);
+                if agent.as_ref().is_some_and(|w| w.shown.elapsed() < AGENT_ARMING) {
+                    self.modal = Some(Modal::Confirm { action, gate, input, agent });
+                    return;
+                }
+                // The owner answers an agent with a capital Y: a stray y
+                // typed for something else must not approve it.
+                let yes = if agent.is_some() { 'Y' } else { 'y' };
                 match (&gate, k.code) {
                     (_, KeyCode::Esc) => {
                         self.audit.record(&action, &target, "cancelled", None, "");
@@ -917,7 +967,7 @@ impl App {
                         }
                         self.notify("Cancelled", false);
                     }
-                    (Gate::Keypress, KeyCode::Char('y')) => {
+                    (Gate::Keypress, KeyCode::Char(c)) if c == yes => {
                         self.sphere.set_state(SphereState::Idle);
                         self.run_with(action, agent.map(|w| w.reply));
                     }
@@ -1304,6 +1354,7 @@ impl App {
                         lines.push(Line::from(vec![Span::styled("Type ", dim), Span::styled(phrase.clone(), bold), Span::styled(" and press enter. This cannot be undone.", dim)]));
                         lines.push(Line::from(vec![Span::styled("› ", Style::new().fg(colour)), Span::raw(input.clone()), Span::styled("▏", Style::new().fg(colour))]));
                     }
+                    _ if agent.is_some() => lines.push(Line::from(vec![Span::styled("Press ", dim), Span::styled("Y", bold), Span::styled(" (shift+y) to approve, ", dim), Span::styled("esc", bold), Span::styled(" to deny", dim)])),
                     _ => lines.push(Line::from(vec![Span::styled("Press ", dim), Span::styled("y", bold), Span::styled(" to confirm, ", dim), Span::styled("esc", bold), Span::styled(" to cancel", dim)])),
                 }
                 Paragraph::new(lines).wrap(Wrap { trim: false }).render(inner, f.buffer_mut());

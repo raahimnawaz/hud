@@ -192,15 +192,17 @@ impl Server<'_> {
             Some(id) if !id.is_empty() => id.to_string(),
             _ => return tool_error("id is required: an action id from list_actions".into()),
         };
-        let Some(cmd) = offered(self.cfg).into_iter().find(|c| c.id == id) else {
-            return tool_error(format!("hud offers no action {id:?}; list_actions gives the ids"));
-        };
-        self.cache.clear();
-        let mut action = cmd.action;
-        action.agent = true;
         let audit = AuditLog::new(None);
         let mut target = Target::local();
         let here = target.label();
+        let action = match agent::resolve(offered(self.cfg), &id) {
+            Ok(a) => a,
+            Err(msg) => {
+                audit.record(&agent::unknown(&id), &here, "refused: unknown action id", None, "");
+                return tool_error(msg);
+            }
+        };
+        self.cache.clear();
         let outcome = if portable::observing() {
             audit.record(&action, &here, "blocked: observe mode", None, "");
             json!({ "outcome": "blocked", "message": "hud is in observe mode on this machine; nothing runs until the owner unlocks it" })
@@ -208,8 +210,9 @@ impl Server<'_> {
             match agent::ask_window(&id, self.cfg) {
                 Asked::Answered(v) => v,
                 Asked::Closed => {
-                    audit.record(&action, &here, "refused: the hud window closed before answering", None, "");
-                    json!({ "outcome": "refused", "message": "the hud window closed before answering; nothing ran" })
+                    // An approved action may still have been running.
+                    audit.record(&action, &here, "unknown: the hud window closed before reporting", None, "");
+                    json!({ "outcome": "unknown", "message": "the hud window closed before reporting; if the owner approved it, it may have run (audit_tail shows what the window logged)" })
                 }
                 Asked::NoWindow if agent::needs_owner(&action, self.cfg) => {
                     audit.record(&action, &here, "refused: no hud window open for approval", None, "");
