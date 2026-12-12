@@ -81,6 +81,23 @@ impl Platform {
         Action::from_vec(format!("Force-kill {name}"), argv, Danger::Destructive)
     }
 
+    /// Open `path` with a catalogue app, given its `launch:` block: a macOS
+    /// bundle gets `open -a`, an `exec` gets the path appended. Anything else
+    /// falls back to the system opener.
+    pub fn open_with(self, launch: &serde_yaml::Value, path: &str) -> Action {
+        let bundle = launch.get("open").and_then(|v| v.as_str()).filter(|_| self == Platform::MacOS);
+        let exec: Option<Vec<String>> = launch.get("exec").and_then(|v| v.as_sequence()).map(|s| s.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+        let argv = match (bundle, exec) {
+            (Some(b), _) => vec!["open".into(), "-a".into(), b.into(), path.into()],
+            (None, Some(mut e)) if !e.is_empty() => {
+                e.push(path.into());
+                e
+            }
+            _ => return self.open_path(path),
+        };
+        Action::from_vec(format!("Open {path}"), argv, Danger::Safe).detached()
+    }
+
     pub fn open_path(self, path: &str) -> Action {
         let argv: Vec<String> = match self {
             Platform::MacOS => vec!["open".into(), path.into()],
@@ -97,5 +114,30 @@ impl Platform {
             Platform::Windows => vec!["explorer.exe".into(), path.into()],
         };
         Action::from_vec("Reveal", argv, Danger::Safe).detached()
+    }
+}
+
+#[cfg(test)]
+mod open_with_tests {
+    use super::*;
+    use serde_yaml::Value;
+
+    #[test]
+    fn bundle_apps_open_the_file() {
+        let l: Value = serde_yaml::from_str("{open: /Applications/KiCad/KiCad.app}").unwrap();
+        assert_eq!(Platform::MacOS.open_with(&l, "/p/b.kicad_sch").argv, ["open", "-a", "/Applications/KiCad/KiCad.app", "/p/b.kicad_sch"]);
+    }
+
+    #[test]
+    fn exec_apps_get_the_file_appended() {
+        let l: Value = serde_yaml::from_str("{exec: [kicad]}").unwrap();
+        let a = Platform::Linux.open_with(&l, "/p/b.kicad_sch");
+        assert_eq!(a.argv, ["kicad", "/p/b.kicad_sch"]);
+        assert!(a.detach && a.danger == Danger::Safe);
+    }
+
+    #[test]
+    fn no_launch_falls_back_to_the_system_opener() {
+        assert_eq!(Platform::MacOS.open_with(&Value::Null, "/p/x").argv, Platform::MacOS.open_path("/p/x").argv);
     }
 }
