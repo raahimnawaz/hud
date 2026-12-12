@@ -107,12 +107,10 @@ impl Host {
         }
         // Launch failure shows up as the app never turning RUNNING; there is
         // nothing useful to raise into the UI.
-        let _ = Proc::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        if let Ok(mut child) = Proc::new(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            // Reaped when it ends, so short-lived helpers leave no zombies.
+            std::thread::spawn(move || child.wait());
+        }
     }
 }
 

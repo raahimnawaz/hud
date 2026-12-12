@@ -42,6 +42,9 @@ pub struct Config {
     pub display_name: Option<String>,
     /// `[machines] tailscale = false` leaves Tailscale peers off the list.
     pub tailscale: bool,
+    /// `[jobs] notify = false`: no desktop notification when a job ends
+    /// (hud still says so on screen).
+    pub jobs_notify: bool,
     /// `[vitals] processes = "apps"`: list only the processes of apps hud
     /// knows, so a shared screen shows nothing else that is running.
     pub processes_apps_only: bool,
@@ -61,6 +64,7 @@ impl Default for Config {
             agent_timeout: 120,
             display_name: None,
             tailscale: true,
+            jobs_notify: true,
             processes_apps_only: false,
             hosts: vec![],
             apps: vec![],
@@ -131,6 +135,9 @@ impl Config {
                 }
                 if let Some(m) = doc.get("machines").and_then(|v| v.as_table()) {
                     cfg.tailscale = m.get("tailscale").and_then(|v| v.as_bool()).unwrap_or(true);
+                }
+                if let Some(j) = doc.get("jobs").and_then(|v| v.as_table()) {
+                    cfg.jobs_notify = j.get("notify").and_then(|v| v.as_bool()).unwrap_or(true);
                 }
                 if let Some(a) = doc.get("agent").and_then(|v| v.as_table()) {
                     cfg.agent_approve_all = a.get("approval").and_then(|v| v.as_str()) == Some("all");

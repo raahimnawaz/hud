@@ -29,6 +29,17 @@ impl Platform {
         }
     }
 
+    /// A desktop notification, as an argv. None where hud has no way to
+    /// post one without installing something.
+    pub fn notify(self, title: &str, body: &str) -> Option<Vec<String>> {
+        let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        match self {
+            Platform::MacOS => Some(vec!["osascript".into(), "-e".into(), format!("display notification \"{}\" with title \"hud\" subtitle \"{}\"", q(body), q(title))]),
+            Platform::Linux => Some(vec!["notify-send".into(), "--app-name=hud".into(), "--".into(), title.into(), body.into()]),
+            Platform::Windows => None,
+        }
+    }
+
     /// On macOS, power goes through System Events rather than `sudo
     /// shutdown`: apps are asked to quit, unsaved-work dialogs still appear,
     /// and hud never handles a password.
@@ -146,5 +157,19 @@ mod open_with_tests {
     #[test]
     fn no_launch_falls_back_to_the_system_opener() {
         assert_eq!(Platform::MacOS.open_with(&Value::Null, None, "/p/x").argv, Platform::MacOS.open_path("/p/x").argv);
+    }
+}
+
+#[cfg(test)]
+mod notify_tests {
+    use super::*;
+
+    #[test]
+    fn a_notification_is_one_argv_with_its_text_escaped() {
+        let a = Platform::MacOS.notify("build \"demo\" failed", "exit 3").unwrap();
+        assert_eq!(a[0], "osascript");
+        assert_eq!(a[2], "display notification \"exit 3\" with title \"hud\" subtitle \"build \\\"demo\\\" failed\"");
+        assert_eq!(Platform::Linux.notify("t", "b").unwrap(), vec!["notify-send", "--app-name=hud", "--", "t", "b"]);
+        assert!(Platform::Windows.notify("t", "b").is_none());
     }
 }

@@ -13,7 +13,8 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use crate::core::action::{Action, Command, Danger};
 use crate::core::host::{shell_quote, Host};
-use crate::core::session::{self, Job, Session};
+use crate::core::runner;
+use crate::core::session::{self, Job, Kind, Session};
 use crate::core::target::Target;
 use crate::panels::projects::{terminal_command, Project};
 use crate::ui::theme::Theme;
@@ -21,8 +22,14 @@ use crate::ui::theme::Theme;
 /// Every hud session on these hosts, listed in parallel. A host that
 /// cannot be listed is reported, not fatal.
 pub fn scan(hosts: Vec<(String, Host)>, capture: bool) -> (Vec<Session>, Vec<(String, String)>) {
-    let handles: Vec<_> = hosts.into_iter().map(|(key, host)| std::thread::spawn(move || (key.clone(), session::list(&host, &key, capture)))).collect();
-    let (mut ok, mut errs) = (vec![], vec![]);
+    // This machine without tmux keeps its jobs in hud's runner instead.
+    let local_runner = runner::in_use();
+    let handles: Vec<_> = hosts
+        .into_iter()
+        .filter(|(_, h)| !(h.is_local() && local_runner))
+        .map(|(key, host)| std::thread::spawn(move || (key.clone(), session::list(&host, &key, capture))))
+        .collect();
+    let (mut ok, mut errs) = (runner::list(capture), vec![]);
     for h in handles {
         match h.join() {
             Ok((_, Ok(s))) => ok.extend(s),
@@ -43,12 +50,18 @@ pub fn start_commands(p: &Project) -> Vec<Command> {
     let mut out = vec![];
     {
         for j in &p.jobs {
-            let mut a = Action::from_vec(format!("Start {} · {}", j.name, p.name), session::start_argv(&p.id, j, session::job_dir(j, &p.root).as_deref()), Danger::Safe);
+            let name = session::session_name(&p.id, &j.name);
+            let dir = session::job_dir(j, &p.root);
+            let argv = match (&j.target, runner::in_use()) {
+                (None, true) => runner::start_argv(&name, &p.id, &j.name, dir.as_deref().unwrap_or("."), &j.run),
+                _ => session::start_argv(&p.id, j, dir.as_deref()),
+            };
+            let mut a = Action::from_vec(format!("Start {} · {}", j.name, p.name), argv, Danger::Safe);
             a.target = j.target.clone();
             // The session name is the id: unique per project and job, where
             // "<project>.<job>" is not when either holds a dot.
             out.push(Command {
-                id: format!("jobs.start.{}", session::session_name(&p.id, &j.name)),
+                id: format!("jobs.start.{name}"),
                 title: a.title.clone(),
                 subtitle: format!("{} · {}", target_key(j), j.run.join(" ")),
                 action: a,
@@ -66,6 +79,17 @@ pub fn session_commands(sessions: &[Session], targets: &BTreeMap<String, Target>
         let remote = (s.target != "local").then(|| s.target.clone());
         let label = format!("{} · {}", s.job, s.project);
         let tags = vec!["job".into(), s.project.clone(), s.job.clone(), s.target.clone()];
+        if s.kind == Kind::Runner {
+            out.push(Command {
+                id: format!("jobs.attach.{}.{}", s.target, s.name),
+                title: format!("Attach {label}"),
+                subtitle: "follows its log in a new terminal".into(),
+                action: terminal_command(&format!("Attach {label}"), runner::follow_line(&s.name)),
+                tags: [tags.clone(), vec!["attach".into(), "log".into()]].concat(),
+            });
+            out.push(stop_command(s, &label, runner::stop_argv(&s.name), None, tags));
+            continue;
+        }
         // Attach opens a real terminal here; for a remote job it runs ssh -t.
         let attach = match &remote {
             None => session::attach_argv(&s.name, true),
@@ -89,17 +113,38 @@ pub fn session_commands(sessions: &[Session], targets: &BTreeMap<String, Target>
             a.target = remote.clone();
             out.push(Command { id: format!("jobs.detach.{}.{}", s.target, s.name), title: a.title.clone(), subtitle: format!("{} · the job keeps running", s.target), action: a, tags: [tags.clone(), vec!["detach".into()]].concat() });
         }
-        let mut a = Action::from_vec(format!("Stop {label}"), session::stop_argv(&s.name), Danger::Caution);
-        a.target = remote;
-        out.push(Command {
-            id: format!("jobs.stop.{}.{}", s.target, s.name),
-            title: a.title.clone(),
-            subtitle: format!("{} · {}", s.target, if s.running { "ends the job and its session" } else { "clears the finished job" }),
-            action: a,
-            tags: [tags, vec!["stop".into()]].concat(),
-        });
+        out.push(stop_command(s, &label, session::stop_argv(&s.name), remote, tags));
     }
     out
+}
+
+/// Stop, which is also how a running job is cancelled.
+fn stop_command(s: &Session, label: &str, argv: Vec<String>, remote: Option<String>, tags: Vec<String>) -> Command {
+    let mut a = Action::from_vec(format!("Stop {label}"), argv, Danger::Caution);
+    a.target = remote;
+    let mut words = vec!["stop".to_string()];
+    if s.running {
+        words.push("cancel".into());
+    }
+    Command {
+        id: format!("jobs.stop.{}.{}", s.target, s.name),
+        title: a.title.clone(),
+        subtitle: format!("{} · {}", s.target, if s.running { "ends the job" } else { "clears the finished job" }),
+        action: a,
+        // "cancel build" and "stop build" read straight through the words.
+        tags: [words, tags].concat(),
+    }
+}
+
+/// The session a start action makes, read off its argv: tmux's `-s`, or
+/// the runner's folder.
+pub fn launched_name(a: &Action) -> Option<String> {
+    let v = &a.argv;
+    if v.get(1).is_some_and(|x| x == "__runner") && v.get(2).is_some_and(|x| x == "start") {
+        return v.get(3).and_then(|d| std::path::Path::new(d).file_name()).map(|n| n.to_string_lossy().into_owned());
+    }
+    let at = v.iter().position(|x| x == "new-session")?;
+    v[at..].windows(2).find(|w| w[0] == "-s").map(|w| w[1].clone())
 }
 
 /// A finished job's session still holds its name, so starting it again
@@ -194,6 +239,10 @@ impl JobsPanel {
                         (false, Some(c)) => ("○", format!("exit {c}"), Style::new().fg(t.warning)),
                         (false, None) => ("○", "ended".to_string(), dim),
                     };
+                    let state = match (s.running, session::progress(&s.output)) {
+                        (true, Some(p)) => format!("{} {p:>3}%", bar(p)),
+                        _ => state,
+                    };
                     let state = if s.attached { format!("{state} ·att") } else { state };
                     (dot, state, st, s.job.clone(), s.project.clone(), s.target.clone(), age(now.saturating_sub(s.created)))
                 }
@@ -227,6 +276,11 @@ impl JobsPanel {
         }
         Paragraph::new(lines).style(Style::new().fg(t.fg)).render(area, buf);
     }
+}
+
+fn bar(p: u8) -> String {
+    let full = (p as usize * 6).div_ceil(100).min(6);
+    format!("{}{}", "▰".repeat(full), "▱".repeat(6 - full))
 }
 
 fn clip(s: &str, n: usize) -> String {

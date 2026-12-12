@@ -24,7 +24,7 @@ use crate::panels::systems::{run_inspector, Status, SystemsPanel};
 pub const COMMANDS: [&str; 8] = ["status", "files", "bom", "apps", "machines", "sessions", "actions", "mcp"];
 
 /// Flags whose next argument is their value, not a command word.
-const VALUED: [&str; 7] = ["--portable", "--snapshot", "--keys", "--theme", "--svg", "--wait", "--make-stick"];
+const VALUED: [&str; 8] = ["--portable", "--snapshot", "--keys", "--theme", "--svg", "--wait", "--after", "--make-stick"];
 
 /// The words on the command line that are not flags or flag values.
 pub fn positionals(args: &[String]) -> Vec<String> {
@@ -456,6 +456,7 @@ fn sessions(cfg: &Config) -> Value {
         "sessions": found.iter().map(|s| json!({
             "target": s.target, "name": s.name, "project": s.project, "job": s.job,
             "created": s.created, "attached": s.attached, "running": s.running, "exit": s.exit, "output": s.output,
+            "kind": s.kind.id(), "progress": crate::core::session::progress(&s.output),
         })).collect::<Vec<_>>(),
         "errors": errors.iter().map(|(t, e)| json!({ "target": t, "error": e })).collect::<Vec<_>>(),
     })

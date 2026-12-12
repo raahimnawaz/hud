@@ -49,6 +49,84 @@ pub struct Session {
     pub exit: Option<i32>,
     /// The last lines on its screen.
     pub output: Vec<String>,
+    pub kind: Kind,
+}
+
+/// What keeps the job alive: tmux, or hud's own runner where there is no
+/// tmux (core::runner).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Tmux,
+    Runner,
+}
+
+impl Kind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Tmux => "tmux",
+            Kind::Runner => "runner",
+        }
+    }
+}
+
+/// Jobs that ended since the last look: seen running before, or started by
+/// this hud (`launched`, target and name), however fast they ended. One that
+/// vanished was stopped, which is not news.
+pub fn finished(before: &[Session], now: &[Session], launched: &[(String, String)]) -> Vec<Session> {
+    now.iter()
+        .filter(|s| !s.running)
+        .filter(|s| before.iter().any(|b| b.target == s.target && b.name == s.name && b.created == s.created && b.running) || launched.iter().any(|(t, n)| *t == s.target && *n == s.name))
+        .cloned()
+        .collect()
+}
+
+/// How far along a job says it is, from the last of its lines that says:
+/// "45%", "(100 %)", "3/10". None when no line does.
+pub fn progress(lines: &[String]) -> Option<u8> {
+    lines.iter().rev().take(4).find_map(|l| percent(l).or_else(|| fraction(l)))
+}
+
+fn percent(l: &str) -> Option<u8> {
+    let b = l.as_bytes();
+    let mut found = None;
+    for (i, _) in l.match_indices('%') {
+        let mut j = i;
+        while j > 0 && b[j - 1] == b' ' {
+            j -= 1;
+        }
+        let end = j;
+        while j > 0 && (b[j - 1].is_ascii_digit() || b[j - 1] == b'.') {
+            j -= 1;
+        }
+        if let Ok(v) = l[j..end].parse::<f64>() {
+            if (0.0..=100.0).contains(&v) {
+                found = Some(v as u8);
+            }
+        }
+    }
+    found
+}
+
+fn fraction(l: &str) -> Option<u8> {
+    let b = l.as_bytes();
+    let mut found = None;
+    for (i, _) in l.match_indices('/') {
+        let (mut a, mut z) = (i, i + 1);
+        while a > 0 && b[a - 1].is_ascii_digit() {
+            a -= 1;
+        }
+        while z < b.len() && b[z].is_ascii_digit() {
+            z += 1;
+        }
+        // A date or a path ("2026/12/12", "src/1/2") is not progress.
+        let wrapped = (a > 0 && b[a - 1] == b'/') || (z < b.len() && b[z] == b'/');
+        if let (Ok(n), Ok(m)) = (l[a..i].parse::<u64>(), l[i + 1..z].parse::<u64>()) {
+            if !wrapped && m > 0 && n <= m {
+                found = Some((n * 100 / m) as u8);
+            }
+        }
+    }
+    found
 }
 
 pub const PREFIX: &str = "hud-";
@@ -146,6 +224,7 @@ pub fn parse_list(target: &str, stdout: &str) -> Vec<Session> {
                 running: !dead,
                 exit: if dead { f[6].parse().ok() } else { None },
                 output: vec![],
+                kind: Kind::Tmux,
             })
         })
         .collect()
@@ -232,6 +311,36 @@ mod tests {
 
     fn job(run: &[&str]) -> Job {
         Job { name: "build".into(), run: run.iter().map(|s| s.to_string()).collect(), target: None, dir: None }
+    }
+
+    fn sess(name: &str, created: u64, running: bool, exit: Option<i32>) -> Session {
+        Session { target: "local".into(), name: name.into(), project: "demo".into(), job: name.into(), created, attached: false, running, exit, output: vec![], kind: Kind::Tmux }
+    }
+
+    #[test]
+    fn a_job_seen_running_then_ended_is_finished_once() {
+        let before = vec![sess("a", 1, true, None), sess("b", 1, true, None), sess("c", 1, false, Some(0))];
+        let after = vec![sess("a", 1, false, Some(0)), sess("c", 1, false, Some(0)), sess("d", 5, false, Some(1))];
+        let done = finished(&before, &after, &[]);
+        // a ended; b vanished (stopped) is not news; c was already over; d
+        // was never seen running.
+        assert_eq!(done.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["a"]);
+        // A job this hud started counts as seen running, however fast it ended.
+        let done = finished(&[], &after, &[("local".into(), "d".into())]);
+        assert_eq!(done.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["d"]);
+    }
+
+    #[test]
+    fn progress_comes_from_the_last_line_that_shows_it() {
+        let p = |l: &[&str]| progress(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(p(&["copied 3/10 files"]), Some(30));
+        assert_eq!(p(&["[#####     ]  45%"]), Some(45));
+        assert_eq!(p(&["12.5% done", "writing"]), Some(12));
+        assert_eq!(p(&["stage 1/4", "stage 2/4"]), Some(50));
+        assert_eq!(p(&["Writing at 0x00010000... (100 %)"]), Some(100));
+        assert_eq!(p(&["no numbers here"]), None);
+        assert_eq!(p(&["built 2026/12/12"]), None, "not a fraction of a whole");
+        assert_eq!(p(&["250% faster"]), None);
     }
 
     #[test]

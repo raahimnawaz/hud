@@ -45,6 +45,7 @@ options:
   --snapshot WxH    print one frame as text and exit; --keys presses keys
                     first, --theme picks a theme, --svg FILE writes an SVG,
                     --wait N gathers N seconds of graphs first
+                    --after N keeps it open N seconds after the keys
   --version         print the version
 ";
 
@@ -64,6 +65,10 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // The job runner's own entry point: every path it needs is given.
+    if args.get(1).is_some_and(|a| a == "__runner") {
+        std::process::exit(crate::core::runner::main(&args[2..]));
     }
     if args.iter().any(|a| a == "--machine-name") {
         println!("{}", portable::machine_name());
@@ -103,6 +108,8 @@ fn main() {
         let size = args.get(i + 1).cloned().unwrap_or_else(|| "160x48".into());
         let (w, h) = size.split_once('x').map(|(w, h)| (w.parse().unwrap_or(160), h.parse().unwrap_or(48))).unwrap_or((160, 48));
         cfg.skip_boot = true;
+        // A test or a docs frame never posts to the desktop.
+        cfg.jobs_notify = false;
         if let Some(t) = args.iter().position(|a| a == "--theme").and_then(|k| args.get(k + 1)) {
             cfg.theme = t.clone();
         }
@@ -157,6 +164,14 @@ fn main() {
         while (app.running > 0 || app.sessions_due) && wait.elapsed() < Duration::from_secs(5) {
             app.tick(0.05);
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // --after N keeps hud running N seconds more, as a window left open.
+        if let Some(n) = args.iter().position(|a| a == "--after").and_then(|k| args.get(k + 1)).and_then(|n| n.parse::<u64>().ok()) {
+            let until = Instant::now() + Duration::from_secs(n);
+            while Instant::now() < until {
+                app.tick(0.05);
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         term.draw(|f| app.draw(f)).unwrap();
         let buf = term.backend().buffer().clone();

@@ -168,6 +168,8 @@ pub struct App {
     machines_seen: bool,
     /// The scanner was woken and has not reported since.
     pub sessions_due: bool,
+    /// Jobs this hud started (target, session) not yet seen in a scan.
+    launched: Vec<(String, String, Instant)>,
     pub jobs: crate::panels::jobs::JobsPanel,
     inspect_id: Arc<Mutex<Option<String>>>,
     pending: usize,
@@ -296,6 +298,7 @@ impl App {
             scan_hosts,
             machines_seen: false,
             sessions_due: false,
+            launched: vec![],
             jobs: Default::default(),
             inspect_id,
             // Projects, systems and sessions; and the first machine probe
@@ -333,6 +336,23 @@ impl App {
 
     fn t(&self) -> Theme {
         THEMES[self.theme]
+    }
+
+    /// A job ended: say so here, and on the desktop unless switched off.
+    fn announce(&mut self, s: &crate::core::session::Session) {
+        let how = match s.exit {
+            Some(0) => "finished".to_string(),
+            Some(c) => format!("failed · exit {c}"),
+            None => "ended".to_string(),
+        };
+        let failed = s.exit != Some(0);
+        let where_ = if s.target == "local" { String::new() } else { format!(" on {}", s.target) };
+        self.notify(format!("{} · {} {how}{where_}", s.job, s.project), failed);
+        if self.cfg.jobs_notify {
+            if let Some(argv) = crate::core::platform::Platform::local().notify(&format!("{} · {} {how}", s.job, s.project), &if s.target == "local" { "this machine".into() } else { s.target.clone() }) {
+                Host::Local.spawn(&argv);
+            }
+        }
     }
 
     /// Tell the sessions scanner what to reach, and wake it when that changes
@@ -470,6 +490,15 @@ impl App {
                 Msg::Vitals(v) => self.vitals = v,
                 Msg::Sessions(found, errors) => {
                     self.sessions_due = false;
+                    let launched: Vec<(String, String)> = self.launched.iter().map(|(t, n, _)| (t.clone(), n.clone())).collect();
+                    for s in crate::core::session::finished(&self.jobs.sessions, &found, &launched) {
+                        self.announce(&s);
+                    }
+                    // Kept until a scan sees it ended (and it is announced).
+                    // Dropped once seen in any state (a later end is caught by
+                    // comparing scans), or after 10 s unseen: the start failed,
+                    // or it was stopped before a scan saw it.
+                    self.launched.retain(|(t, n, at)| !found.iter().any(|s| &s.target == t && &s.name == n) && at.elapsed() < Duration::from_secs(10));
                     if !self.jobs.loaded {
                         self.jobs.loaded = true;
                         self.pending = self.pending.saturating_sub(1);
@@ -699,6 +728,13 @@ impl App {
 
     fn finish(&mut self, action: Action, target: &str, result: Result<Completed, String>, reply: Option<Sender<Value>>) {
         self.running = self.running.saturating_sub(1);
+        if matches!(&result, Ok(c) if c.ok()) {
+            // `target` is the label shown to people; sessions go by the key.
+            if let Some(name) = crate::panels::jobs::launched_name(&action) {
+                self.launched.push((Self::target_key(&action), name, Instant::now()));
+            }
+        }
+        self.sessions_due = true;
         let _ = self.wake_sessions.send(());
         if let Some(r) = reply {
             let _ = r.send(match &result {
@@ -1156,24 +1192,34 @@ impl App {
                 if q.is_empty() {
                     return Some((0, c));
                 }
-                let hay = format!("{} {} {}", c.title, c.subtitle, c.tags.join(" ")).to_lowercase();
-                let mut score = 0i64;
-                let mut first: Option<usize> = None;
-                let mut last: Option<usize> = None;
-                let mut it = hay.char_indices();
-                for qc in &q {
-                    let (i, _) = it.by_ref().find(|(_, h)| h == qc)?;
-                    score -= match last {
-                        Some(l) => (i - l - 1) as i64,
-                        None => i as i64 / 4,
-                    };
-                    first.get_or_insert(i);
-                    last = Some(i);
+                let hay: Vec<char> = format!("{} {} {}", c.title, c.subtitle, c.tags.join(" ")).to_lowercase().chars().collect();
+                // From each place the first letter appears, take the letters
+                // in order; keep the best. Starting only at the first one can
+                // stretch a good match ("cancel build") past the limit.
+                let mut best: Option<i64> = None;
+                for start in (0..hay.len()).filter(|&i| hay[i] == q[0]) {
+                    let mut score = -(start as i64) / 4;
+                    let (mut last, mut j, mut ok) = (start, start + 1, true);
+                    for qc in &q[1..] {
+                        // Spans past 3× the query are rejected below anyway.
+                        match (j..hay.len().min(start + q.len() * 3)).find(|&k| hay[k] == *qc) {
+                            Some(k) => {
+                                score -= (k - last - 1) as i64;
+                                last = k;
+                                j = k + 1;
+                            }
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    // Letters scattered across the whole line are not a match.
+                    if ok && last - start < q.len() * 3 && best.is_none_or(|b| score > b) {
+                        best = Some(score);
+                    }
                 }
-                // Letters scattered across the whole line are not a match.
-                if last.unwrap_or(0) - first.unwrap_or(0) + 1 > q.len() * 3 {
-                    return None;
-                }
+                let mut score = best?;
                 if c.title.to_lowercase().contains(&query.to_lowercase()) {
                     score += 50;
                 }
