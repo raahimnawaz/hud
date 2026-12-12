@@ -21,7 +21,7 @@ use crate::panels::machines;
 use crate::panels::projects::{discover, scan, Project, ProjectsPanel, RepoState};
 use crate::panels::systems::{run_inspector, Status, SystemsPanel};
 
-pub const COMMANDS: [&str; 6] = ["status", "files", "bom", "apps", "machines", "actions"];
+pub const COMMANDS: [&str; 7] = ["status", "files", "bom", "apps", "machines", "actions", "mcp"];
 
 /// Flags whose next argument is their value, not a command word.
 const VALUED: [&str; 7] = ["--portable", "--snapshot", "--keys", "--theme", "--svg", "--wait", "--make-stick"];
@@ -45,50 +45,61 @@ pub fn positionals(args: &[String]) -> Vec<String> {
     out
 }
 
-/// Run the command named by `words` and return the exit code.
-pub fn run(words: &[String], cfg: &Config) -> i32 {
+/// Decide observe mode once, as the TUI does: a stick on a machine it has
+/// not been unlocked on starts no other program's tools.
+pub fn enter_mode() -> bool {
     let observe = portable::active().is_some() && !portable::KnownMachines::load(None).is_known(&portable::machine_id());
     portable::set_observing(observe);
-    let name = words.get(1).map(String::as_str);
-    let body = match (words[0].as_str(), name) {
+    observe
+}
+
+/// The document for one command, as `hud <cmd> [name] --json` prints it.
+/// Err is a message for the caller: a bad or ambiguous name, or a usage
+/// mistake.
+pub fn document(cmd: &str, name: Option<&str>, cfg: &Config) -> Result<Value, String> {
+    let body = match (cmd, name) {
         ("status", _) => status(cfg),
-        ("apps", n) => match apps(cfg, n) {
-            Ok(v) => v,
-            Err(msg) => {
-                eprintln!("hud: {msg}");
-                return 2;
-            }
-        },
+        ("apps", n) => apps(cfg, n)?,
         ("machines", _) => machines(cfg),
         ("actions", None) => actions(cfg, None),
         (cmd @ ("files" | "bom" | "actions"), Some(n)) => {
             let projects = discover(cfg);
             let names: Vec<(&str, &str)> = projects.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
-            match find(&names, n, "project").map(|i| &projects[i]) {
-                Ok(p) => match cmd {
-                    "files" => files(cfg, p),
-                    "bom" => bom(p),
-                    _ => actions(cfg, Some(p)),
-                },
-                Err(msg) => {
-                    eprintln!("hud: {msg}");
-                    return 2;
-                }
+            let p = &projects[find(&names, n, "project")?];
+            match cmd {
+                "files" => files(cfg, p),
+                "bom" => bom(p),
+                _ => actions(cfg, Some(p)),
             }
         }
-        (cmd @ ("files" | "bom"), None) => {
-            eprintln!("usage: hud {cmd} <project> --json");
-            return 2;
-        }
-        (other, _) => {
-            eprintln!("hud: unknown command '{other}'; commands: {}", COMMANDS.join(", "));
-            return 2;
-        }
+        (cmd @ ("files" | "bom"), None) => return Err(format!("usage: hud {cmd} <project> --json")),
+        (other, _) => return Err(format!("unknown command '{other}'; commands: {}", COMMANDS.join(", "))),
     };
-    let mut doc = json!({ "schema": 1, "hud": env!("CARGO_PKG_VERSION"), "mode": if observe { "observe" } else { "normal" } });
+    Ok(with_header(body))
+}
+
+/// `"schema"`, `"hud"` and `"mode"` first, then the body's fields.
+pub fn with_header(body: Value) -> Value {
+    let mut doc = json!({ "schema": 1, "hud": env!("CARGO_PKG_VERSION"), "mode": if portable::observing() { "observe" } else { "normal" } });
     if let (Value::Object(d), Value::Object(b)) = (&mut doc, body) {
         d.extend(b);
     }
+    doc
+}
+
+/// Run the command named by `words` and return the exit code.
+pub fn run(words: &[String], cfg: &Config) -> i32 {
+    enter_mode();
+    if words[0] == "mcp" {
+        return crate::mcp::serve(cfg);
+    }
+    let doc = match document(&words[0], words.get(1).map(String::as_str), cfg) {
+        Ok(d) => d,
+        Err(msg) => {
+            eprintln!("hud: {msg}");
+            return 2;
+        }
+    };
     match writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&doc).unwrap_or_default()) {
         Ok(()) => 0,
         // A closed pipe (`| head`) is the reader's choice, not an error.
@@ -288,7 +299,7 @@ fn machines(cfg: &Config) -> Value {
 }
 
 /// `text` with every absolute path outside `roots` cut to its file name.
-fn outside_paths_trimmed(text: &str, roots: &[&Path]) -> String {
+pub fn outside_paths_trimmed(text: &str, roots: &[&Path]) -> String {
     text.split(' ')
         .map(|w| {
             let p = Path::new(w);

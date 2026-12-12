@@ -2,6 +2,7 @@ mod app;
 mod core;
 mod headless;
 mod kicad;
+mod mcp;
 mod panels;
 mod ui;
 
@@ -30,6 +31,8 @@ commands (print JSON once and exit, for scripts and agents):
   hud apps [APP] --json         installed and running tools; naming one runs its probes
   hud machines --json           your machines and whether they answer
   hud actions [PROJECT] --json  the actions hud offers: id, danger and target
+  hud mcp                       the same reads as an MCP server on stdio, for agents
+                                (Claude Code: claude mcp add hud -- hud mcp)
 
   PROJECT and APP are an id or name, any case, or a unique prefix.
 
