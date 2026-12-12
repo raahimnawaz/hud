@@ -20,12 +20,13 @@ use crate::core::config::Config;
 use crate::core::host::Host;
 use crate::core::portable::{self, KnownMachines, Stick};
 use crate::core::target::{gate_for, power_action, run_action, Gate, RunError, Target};
+use crate::panels::bytool::{ByToolView, ProjectFiles};
 use crate::panels::files::FilesView;
 use crate::panels::machines::{self, Machine};
 use crate::panels::projects::{scan as scan_projects, Project, ProjectsPanel};
 use crate::panels::term::Term;
 use crate::panels::vitals::{self, Vitals};
-use crate::panels::systems::{App as SysApp, SystemsPanel};
+use crate::panels::systems::{App as SysApp, Status, SystemsPanel};
 use crate::ui::sphere::{Sphere, State as SphereState};
 use crate::ui::theme::{parse_hex, Theme, THEMES};
 use crate::ui::widgets::{frame, segment_clock};
@@ -118,6 +119,9 @@ pub struct App {
     pub focus: Focus,
     pub tab: Tab,
     pub files: FilesView,
+    /// The Files tab shows files by tool (default) or the folder grid.
+    pub files_by_tool: bool,
+    pub bytool: ByToolView,
     term: Option<Term>,
     pub vitals: Vitals,
     pub machines: Vec<Machine>,
@@ -197,6 +201,8 @@ impl App {
             focus: Focus::Projects,
             tab: Tab::Detail,
             files: FilesView::new(),
+            files_by_tool: true,
+            bytool: ByToolView::default(),
             term: None,
             vitals: Vitals::default(),
             machines: vec![],
@@ -345,6 +351,7 @@ impl App {
         }
         if let Some(p) = self.projects.selected().map(|p| p.root.clone()) {
             self.files.follow(&p);
+            self.bytool.follow(&p);
         }
         self.notices.retain(|n| n.at.elapsed() < Duration::from_secs(if n.error { 10 } else { 4 }));
         if let Some(b) = &mut self.boot {
@@ -587,10 +594,27 @@ impl App {
         }
     }
 
+    /// Open a file in the tool that owns it, or with the system opener when
+    /// that tool is not installed. Goes through dispatch like every action.
+    fn open_with_tool(&mut self, tool: &str, path: &std::path::Path) {
+        let platform = self.targets["local"].platform;
+        let launch = self.systems.apps.iter().find(|a| a.id == tool && a.status != Status::Absent).map(|a| a.launch.clone());
+        let p = path.to_string_lossy();
+        let a = match launch {
+            Some(l) => platform.open_with(&l, &p),
+            None => platform.open_path(&p),
+        };
+        self.dispatch(a);
+    }
+
     fn move_sel(&mut self, d: i32) {
         match self.focus {
             Focus::Projects => self.projects.move_by(d),
             Focus::Pane => match self.tab {
+                Tab::Files if self.files_by_tool => {
+                    let files = self.projects.selected().map(|p| p.files.clone()).unwrap_or_default();
+                    self.bytool.move_by(&files, d)
+                }
                 Tab::Files => self.files.move_by(0, d),
                 _ => self.projects.move_by(d),
             },
@@ -648,8 +672,30 @@ impl App {
             }
             return;
         }
+        if self.focus == Focus::Pane && self.tab == Tab::Files && self.files_by_tool {
+            let files = self.projects.selected().map(|p| p.files.clone()).unwrap_or_default();
+            match k.code {
+                KeyCode::Up | KeyCode::Char('k') => return self.bytool.move_by(&files, -1),
+                KeyCode::Down | KeyCode::Char('j') => return self.bytool.move_by(&files, 1),
+                KeyCode::Char('v') => {
+                    self.files_by_tool = false;
+                    return;
+                }
+                KeyCode::Enter => {
+                    if let (Some((tool, rel)), Some(root)) = (self.bytool.activate(&files), self.projects.selected().map(|p| p.root.clone())) {
+                        self.open_with_tool(&tool, &root.join(rel));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.focus == Focus::Pane && self.tab == Tab::Files {
             match k.code {
+                KeyCode::Char('v') => {
+                    self.files_by_tool = true;
+                    return;
+                }
                 KeyCode::Left => return self.files.move_by(-1, 0),
                 KeyCode::Right => return self.files.move_by(1, 0),
                 KeyCode::Up => return self.files.move_by(0, -1),
@@ -883,6 +929,7 @@ impl App {
         let focused = self.focus == Focus::Pane;
         let status = match self.tab {
             Tab::Detail => String::new(),
+            Tab::Files if self.files_by_tool => String::new(),
             Tab::Files => self.files.status(),
             Tab::Terminal => self.term.as_ref().map(|x| x.status()).unwrap_or_default(),
         };
@@ -908,6 +955,17 @@ impl App {
         self.areas.pane = inner;
         match self.tab {
             Tab::Detail => self.projects.render_detail(inner, f.buffer_mut(), t),
+            Tab::Files if self.files_by_tool => {
+                let empty = ProjectFiles::default();
+                let files = self.projects.selected().map(|p| &p.files).unwrap_or(&empty);
+                let apps = &self.systems.apps;
+                let tool = |id: &str| match apps.iter().find(|a| a.id == id) {
+                    Some(a) => (a.glyph.clone(), a.status != Status::Absent),
+                    None if id == "code" => ("❯".into(), true),
+                    None => ("·".into(), false),
+                };
+                self.bytool.render(files, inner, f.buffer_mut(), t, focused, &tool)
+            }
             Tab::Files => self.files.render(inner, f.buffer_mut(), t, focused),
             Tab::Terminal => match self.term.as_mut() {
                 Some(term) => term.render(inner, f.buffer_mut(), t, focused),
@@ -1002,7 +1060,8 @@ impl App {
         let mut spans = vec![];
         let keys: &[(&str, &str)] = match (self.focus, self.tab) {
             (Focus::Pane, Tab::Terminal) if self.term.is_some() => &[("^]", "leave shell"), ("⇧pgup", "scroll back"), ("^q", "quit hud")],
-            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
+            (Focus::Pane, Tab::Files) if self.files_by_tool => &[("↑↓", "move"), ("enter", "open"), ("v", "folders"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
+            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("v", "by tool"), ("1 2 3", "detail/files/term"), ("^q", "quit")],
             _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1 2 3", "detail/files/term"), ("enter", "actions"), ("^p", "commands")],
         };
         for (k, d) in keys {

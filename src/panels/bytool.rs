@@ -2,6 +2,14 @@
 //! already keeps (tracked plus new, never ignored).
 
 use crate::core::filetypes::FileTypes;
+use crate::panels::projects::format_age;
+use crate::panels::vitals::human_bytes;
+use crate::ui::theme::Theme;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Widget};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -67,6 +75,127 @@ pub fn scan_files(root: &Path, types: &FileTypes) -> ProjectFiles {
     }
     out.groups.sort_by(|a, b| b.files[0].modified.cmp(&a.files[0].modified));
     out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Group(usize),
+    File(usize, usize),
+    Other,
+}
+
+/// Cursor and the one expanded group. Reset when the project changes.
+#[derive(Clone, Debug, Default)]
+pub struct ByToolView {
+    pub cursor: usize,
+    pub open: Option<usize>,
+    root: PathBuf,
+    scroll: usize,
+}
+
+impl ByToolView {
+    pub fn follow(&mut self, root: &Path) {
+        if self.root != root {
+            *self = ByToolView { root: root.to_path_buf(), ..Default::default() };
+        }
+    }
+
+    pub fn rows(&self, f: &ProjectFiles) -> Vec<Row> {
+        let mut rows = vec![];
+        for (g, group) in f.groups.iter().enumerate() {
+            rows.push(Row::Group(g));
+            if self.open == Some(g) {
+                rows.extend((0..group.files.len()).map(|i| Row::File(g, i)));
+            }
+        }
+        if f.other > 0 {
+            rows.push(Row::Other);
+        }
+        rows
+    }
+
+    pub fn move_by(&mut self, f: &ProjectFiles, d: i32) {
+        let n = self.rows(f).len();
+        self.cursor = (self.cursor as i64 + d as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
+    }
+
+    /// On a group: expand it, or close it if open. On a file: (tool, path).
+    pub fn activate(&mut self, f: &ProjectFiles) -> Option<(String, PathBuf)> {
+        match self.rows(f).get(self.cursor).copied()? {
+            Row::Group(g) => {
+                self.open = if self.open == Some(g) { None } else { Some(g) };
+                self.cursor = self.rows(f).iter().position(|r| *r == Row::Group(g)).unwrap_or(0);
+                None
+            }
+            Row::File(g, i) => Some((f.groups[g].tool_id.clone(), f.groups[g].files[i].rel.clone())),
+            Row::Other => None,
+        }
+    }
+
+    pub fn render(&mut self, f: &ProjectFiles, area: Rect, buf: &mut Buffer, t: &Theme, focused: bool, tool: &dyn Fn(&str) -> (String, bool)) {
+        let dim = Style::new().fg(t.dim);
+        let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
+        let mut left = vec![Span::styled("by tool", Style::new().fg(t.fg).add_modifier(Modifier::BOLD))];
+        if f.truncated {
+            left.push(Span::styled(format!("  first {MAX_FILES} files"), Style::new().fg(t.warning)));
+        }
+        if !f.note.is_empty() {
+            left.push(Span::styled(format!("  {}", f.note), dim));
+        }
+        Paragraph::new(Line::from(left)).render(head, buf);
+        Paragraph::new(Line::styled("v folders", dim)).alignment(Alignment::Right).render(head, buf);
+
+        let rows = self.rows(f);
+        if rows.is_empty() {
+            Paragraph::new(Line::styled(if f.note.is_empty() { "no files yet" } else { "" }, dim)).render(body, buf);
+            return;
+        }
+        let h = body.height as usize;
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        } else if self.cursor >= self.scroll + h {
+            self.scroll = self.cursor + 1 - h;
+        }
+        let now = SystemTime::now();
+        let age = |m: Option<SystemTime>| format_age(m.and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs()));
+        let w = body.width as usize;
+        for (k, row) in rows.iter().enumerate().skip(self.scroll).take(h) {
+            let y = body.y + (k - self.scroll) as u16;
+            let sel = k == self.cursor && focused;
+            let base = if sel { Style::new().bg(t.surface) } else { Style::new() };
+            buf.set_style(Rect::new(body.x, y, body.width, 1), base);
+            let line = match *row {
+                Row::Group(g) => {
+                    let grp = &f.groups[g];
+                    let (glyph, installed) = tool(&grp.tool_id);
+                    let name_style = if installed { Style::new().fg(t.fg) } else { dim };
+                    let newest = &grp.files[0];
+                    let mark = if self.open == Some(g) { "▾" } else { "▸" };
+                    Line::from(vec![
+                        Span::styled(format!("{mark} {glyph} "), Style::new().fg(t.accent)),
+                        Span::styled(format!("{:<16}", grp.tool_name), name_style.add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("{:>5}   ", grp.files.len()), dim),
+                        Span::styled(clip(&newest.rel.to_string_lossy(), w.saturating_sub(40)), Style::new().fg(t.fg)),
+                        Span::styled(format!("  {}", age(newest.modified)), dim),
+                    ])
+                }
+                Row::File(g, i) => {
+                    let e = &f.groups[g].files[i];
+                    Line::from(vec![
+                        Span::raw("      "),
+                        Span::styled(format!("{:<width$}", clip(&e.rel.to_string_lossy(), w.saturating_sub(22)), width = w.saturating_sub(22)), Style::new().fg(t.fg)),
+                        Span::styled(format!("{:>7} {:>4}", human_bytes(e.size), age(e.modified)), dim),
+                    ])
+                }
+                Row::Other => Line::styled(format!("    other {:>13}", f.other), dim),
+            };
+            Paragraph::new(line).style(base).render(Rect::new(body.x, y, body.width, 1), buf);
+        }
+    }
+}
+
+fn clip(s: &str, w: usize) -> String {
+    if s.chars().count() <= w { s.into() } else { format!("…{}", s.chars().rev().take(w.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect::<String>()) }
 }
 
 #[cfg(test)]
@@ -161,5 +290,47 @@ mod tests {
         let f = scan_files(r.path(), &types());
         assert!(f.truncated);
         assert_eq!(f.groups.iter().map(|g| g.files.len()).sum::<usize>() + f.other, MAX_FILES);
+    }
+
+    fn sample() -> ProjectFiles {
+        let e = |p: &str| FileEntry { rel: PathBuf::from(p), size: 1, modified: None };
+        ProjectFiles {
+            groups: vec![
+                Group { tool_id: "kicad".into(), tool_name: "KICAD".into(), files: vec![e("a.kicad_sch"), e("b.kicad_pcb")] },
+                Group { tool_id: "code".into(), tool_name: "CODE · rust".into(), files: vec![e("main.rs")] },
+            ],
+            other: 2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enter_expands_then_opens() {
+        let f = sample();
+        let mut v = ByToolView::default();
+        assert_eq!(v.activate(&f), None);
+        assert_eq!(v.rows(&f)[1], Row::File(0, 0));
+        v.move_by(&f, 1);
+        assert_eq!(v.activate(&f), Some(("kicad".into(), PathBuf::from("a.kicad_sch"))));
+    }
+
+    #[test]
+    fn rows_end_with_other_when_present() {
+        let f = sample();
+        assert_eq!(ByToolView::default().rows(&f), [Row::Group(0), Row::Group(1), Row::Other]);
+    }
+
+    #[test]
+    fn enter_on_an_open_group_closes_it_and_cursor_stays_in_range() {
+        let f = sample();
+        let mut v = ByToolView::default();
+        v.activate(&f);
+        v.move_by(&f, 10);
+        assert_eq!(v.rows(&f)[v.cursor], Row::Other);
+        v.cursor = 0;
+        v.activate(&f);
+        assert_eq!(v.open, None);
+        v.move_by(&f, -5);
+        assert_eq!(v.cursor, 0);
     }
 }
