@@ -18,7 +18,7 @@ use crate::core::audit::AuditLog;
 use crate::core::config::Config;
 use crate::core::portable;
 use crate::core::target::{run_action, RunError, Target};
-use crate::headless::{document, offered, redact_paths, with_header};
+use crate::headless::{document, offered, redact_paths, with_header, Remote};
 use crate::panels::projects::discover;
 
 /// Newest first. A client asking for one of these gets it back; any other
@@ -195,7 +195,12 @@ impl Server<'_> {
         let audit = AuditLog::new(None);
         let mut target = Target::local();
         let here = target.label();
-        let action = match agent::resolve(offered(self.cfg), &id) {
+        // Probe a host only when the id names one of its power actions.
+        let remote = match self.cfg.hosts.iter().find(|h| id.starts_with("power.") && id.ends_with(&format!(".{}", h.alias))) {
+            Some(h) => Remote::Only(&h.alias),
+            None => Remote::None,
+        };
+        let action = match agent::resolve(offered(self.cfg, remote), &id) {
             Ok(a) => a,
             Err(msg) => {
                 audit.record(&agent::unknown(&id), &here, "refused: unknown action id", None, "");

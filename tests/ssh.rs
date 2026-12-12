@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-const SSHD: &str = "/usr/sbin/sshd";
+fn sshd() -> Option<&'static str> {
+    ["/usr/sbin/sshd", "/usr/bin/sshd", "/usr/local/sbin/sshd"].into_iter().find(|p| Path::new(p).exists())
+}
 
 struct Live {
     // Short path: macOS caps a socket path at 104 bytes and ssh's control
@@ -23,11 +25,15 @@ impl Live {
     }
 
     fn start(extra_hud_config: &str) -> Option<Live> {
-        if !Path::new(SSHD).exists() {
-            eprintln!("no {SSHD}: skipped");
+        Live::start_in("hs", extra_hud_config)
+    }
+
+    fn start_in(prefix: &str, extra_hud_config: &str) -> Option<Live> {
+        let Some(sshd) = sshd() else {
+            eprintln!("SKIPPED: no sshd on this machine, so nothing here ran");
             return None;
-        }
-        let dir = tempfile::Builder::new().prefix("hs").tempdir_in("/tmp").unwrap();
+        };
+        let dir = tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp").unwrap();
         let d = dir.path();
         let home = d.join("h");
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
@@ -43,7 +49,7 @@ impl Live {
         std::fs::write(
             d.join("sshd_config"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {0}/hostkey\nAuthorizedKeysFile {0}/authorized_keys\nPidFile {0}/sshd.pid\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey \"{0}/hostkey\"\nAuthorizedKeysFile \"{0}/authorized_keys\"\nPidFile \"{0}/sshd.pid\"\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
                 d.display()
             ),
         )
@@ -51,17 +57,23 @@ impl Live {
         let user = String::from_utf8(Command::new("whoami").output().unwrap().stdout).unwrap().trim().to_string();
         std::fs::write(
             home.join(".ssh/config"),
-            format!("Host testbox\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n", home.join(".ssh/id_ed25519").display()),
+            format!("Host testbox\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile \"{}\"\n  IdentitiesOnly yes\n", home.join(".ssh/id_ed25519").display()),
         )
         .unwrap();
         std::fs::write(home.join(".config/hud/config.toml"), format!("[projects]\nroots = []\n[hosts.testbox]\n{extra_hud_config}\n")).unwrap();
-        let sshd = Command::new(SSHD).args(["-D", "-e", "-f"]).arg(d.join("sshd_config")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let log_path = d.join("sshd.log");
+        let log = std::fs::File::create(&log_path).unwrap();
+        let child = Command::new(sshd).args(["-D", "-e", "-f"]).arg(d.join("sshd_config")).stdout(Stdio::null()).stderr(log).spawn().unwrap();
+        // Owned before waiting, so a failed start still stops it.
+        let live = Live { dir, sshd: Some(child) };
         let t = Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(5), "sshd never listened");
+            if t.elapsed() > Duration::from_secs(5) {
+                panic!("sshd never listened: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+            }
             std::thread::sleep(Duration::from_millis(30));
         }
-        Some(Live { dir, sshd: Some(sshd) })
+        Some(live)
     }
 
     /// Take the host down as a shutdown would: the listener and every
@@ -162,4 +174,50 @@ fn an_online_host_offers_power_actions_that_stay_gated() {
     let a = v["actions"].as_array().unwrap().iter().find(|a| a["id"] == "power.Restart.testbox").cloned().unwrap_or_else(|| panic!("no remote restart in {v}"));
     assert_eq!(a["danger"], "DESTRUCTIVE");
     assert_eq!(a["target"], "testbox");
+}
+
+#[test]
+fn a_home_with_a_space_in_its_path_still_works() {
+    let Some(live) = Live::start_in("h s", "") else { return };
+    let m = live.testbox();
+    assert_eq!(m["online"], true, "{m}");
+    assert!(live.home().join(".ssh/known_hosts").exists());
+}
+
+#[test]
+fn a_local_agent_action_does_not_wait_on_ssh_probes() {
+    let Some(live) = Live::start("") else { return };
+    let home = live.home();
+    // A second host that never answers: TEST-NET, nothing is there.
+    let mut cfg = std::fs::read_to_string(home.join(".ssh/config")).unwrap();
+    cfg.push_str("Host deadhost\n  HostName 192.0.2.1\n");
+    std::fs::write(home.join(".ssh/config"), cfg).unwrap();
+    let toml = home.join(".config/hud/config.toml");
+    let t = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{t}[hosts.deadhost]\n")).unwrap();
+    let marker = live.dir.path().join("touched");
+    std::fs::write(home.join(".config/hud/apps.yaml"), format!("- id: probe\n  name: PROBE\n  detect: {{always: true}}\n  actions:\n    - {{key: s, title: touch, danger: safe, exec: [touch, {}]}}\n", marker.display())).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hud"))
+        .arg("mcp")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::{BufRead, BufReader, Write};
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"t","version":"0"}}}}}}"#).unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    lines.next().unwrap().unwrap();
+    let t = Instant::now();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"run_action","arguments":{{"id":"systems.probe.s"}}}}}}"#).unwrap();
+    let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    let took = t.elapsed();
+    drop(stdin);
+    let _ = child.wait();
+    assert_eq!(reply["result"]["structuredContent"]["outcome"], "done", "{reply}");
+    assert!(took < Duration::from_secs(2), "a local action waited {took:?} on probing a dead host");
 }

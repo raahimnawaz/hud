@@ -85,20 +85,33 @@ pub fn home() -> PathBuf {
 
 /// The account's own home, from the user database rather than $HOME. ssh
 /// reads ~/.ssh from here whatever $HOME says.
+/// Looked up once: with a directory service behind it the lookup can be slow.
 #[cfg(unix)]
 pub fn account_home() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut buf = vec![0 as libc::c_char; 4096];
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: getpwuid_r writes into pw and buf, both live for the call, and
-    // sets out to &pw on success; pw_dir points into buf.
-    let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
-    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
-        return None;
-    }
-    let dir = unsafe { CStr::from_ptr(pw.pw_dir) };
-    Some(PathBuf::from(dir.to_string_lossy().into_owned()))
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        use std::ffi::CStr;
+        let mut size = 4096;
+        loop {
+            let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+            let mut buf = vec![0 as libc::c_char; size];
+            let mut out: *mut libc::passwd = std::ptr::null_mut();
+            // SAFETY: getpwuid_r writes into pw and buf, both live for the
+            // call, and sets out to &pw on success; pw_dir points into buf,
+            // which is read before it is dropped.
+            let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+            if rc == libc::ERANGE && size < 1 << 20 {
+                size *= 4;
+                continue;
+            }
+            if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
+                return None;
+            }
+            let dir = unsafe { CStr::from_ptr(pw.pw_dir) };
+            return Some(PathBuf::from(dir.to_string_lossy().into_owned()));
+        }
+    })
+    .clone()
 }
 
 #[cfg(not(unix))]

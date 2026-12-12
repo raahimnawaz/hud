@@ -40,25 +40,36 @@ impl Host {
             Host::Ssh { alias, .. } => {
                 let remote = argv.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
                 let mut out: Vec<String> = vec!["ssh".into()];
-                // ssh reads the account's ~/.ssh, not $HOME's. When hud runs
-                // with another home (a stick, a test), point ssh at that one,
-                // so hud's ssh never reads or writes the real ~/.ssh.
+                // ssh goes by the account's ~/.ssh, not $HOME's. When hud runs
+                // with another home (a stick, a test), point ssh at that
+                // home's config and known_hosts. ssh's default key files
+                // still come from the account's ~/.ssh unless that config
+                // names others. With the account's own home, the user's own
+                // ssh settings stand untouched.
                 let home = portable::home();
                 let ssh_dir = home.join(".ssh");
-                if portable::account_home().is_some_and(|a| a != home) && ssh_dir.join("config").exists() {
-                    out.push("-F".into());
-                    out.push(ssh_dir.join("config").to_string_lossy().into_owned());
+                let other_home = !home.as_os_str().is_empty() && portable::account_home().is_some_and(|a| !same_dir(&a, &home));
+                let mut extra: Vec<String> = vec![];
+                if other_home {
+                    if ssh_dir.join("config").exists() {
+                        out.push("-F".into());
+                        out.push(ssh_dir.join("config").to_string_lossy().into_owned());
+                    }
+                    // Quoted: a home with a space would split the value.
+                    extra.push(format!("UserKnownHostsFile=\"{}\"", ssh_dir.join("known_hosts").display()));
                 }
                 for opt in [
                     "BatchMode=yes".to_string(),
                     "StrictHostKeyChecking=accept-new".to_string(),
                     "ConnectTimeout=5".to_string(),
                     "ControlMaster=auto".to_string(),
-                    format!("ControlPath={}", portable::control_path()),
+                    format!("ControlPath=\"{}\"", portable::control_path()),
                     "ControlPersist=10m".to_string(),
                     "ServerAliveInterval=15".to_string(),
-                    format!("UserKnownHostsFile={}", ssh_dir.join("known_hosts").display()),
-                ] {
+                ]
+                .into_iter()
+                .chain(extra)
+                {
                     out.push("-o".into());
                     out.push(opt);
                 }
@@ -79,22 +90,14 @@ impl Host {
 
     /// Reach the host and read what it runs. Err says why it could not:
     /// ssh's own last line (refused, timed out, permission denied).
-    pub fn probe(&self) -> Result<Platform, String> {
+    /// Ok(None): reached, but what it runs could not be told.
+    pub fn probe(&self) -> Result<Option<Platform>, String> {
         let r = self.run(&["uname".into(), "-s".into()], Duration::from_secs(8));
-        match r.code {
-            0 => Ok(match r.stdout.trim() {
-                "Darwin" => Platform::MacOS,
-                s if s.starts_with("MINGW") || s.starts_with("MSYS") || s.starts_with("CYGWIN") => Platform::Windows,
-                _ => Platform::Linux,
-            }),
-            127 => Err("ssh is not installed here".into()),
-            // 255 is ssh's own failure: the host was never reached.
-            255 => Err(last_line(&r.stderr).unwrap_or_else(|| "unreachable".into())),
-            // hud's own timeout: connected or not, it never answered.
-            _ if r.stderr.starts_with("timed out after") => Err(format!("no answer: {}", r.stderr.trim())),
-            // Reached, but no uname: Windows' own OpenSSH, with cmd as the shell.
-            _ => Ok(Platform::Windows),
+        // hud's own timeout: connected or not, it never answered.
+        if r.stderr.starts_with("timed out after") {
+            return Err(format!("no answer: {}", r.stderr.trim()));
         }
+        classify(r.code, &r.stdout, &r.stderr)
     }
 
     pub fn spawn(&self, argv: &[String]) {
@@ -113,13 +116,49 @@ impl Host {
     }
 }
 
+/// What `ssh host uname -s` came back with.
+fn classify(code: i32, stdout: &str, stderr: &str) -> Result<Option<Platform>, String> {
+    // Spawning ssh itself failed: run_local reports it as "ssh: <error>".
+    if code == 127 && stderr.starts_with("ssh:") {
+        return Err("ssh is not installed here".into());
+    }
+    // 255 is ssh's own failure: the host was never reached.
+    if code == 255 {
+        return Err(last_line(stderr).unwrap_or_else(|| "unreachable".into()));
+    }
+    if code == 0 {
+        // The last line: a login shell may print a greeting first.
+        let answer = last_line(stdout).unwrap_or_default();
+        return Ok(Some(match answer.as_str() {
+            "Darwin" => Platform::MacOS,
+            s if s.starts_with("MINGW") || s.starts_with("MSYS") || s.starts_with("CYGWIN") => Platform::Windows,
+            "Linux" => Platform::Linux,
+            _ => return Ok(None),
+        }));
+    }
+    // Windows' own OpenSSH runs cmd or PowerShell, which has no uname.
+    if stderr.contains("is not recognized") {
+        return Ok(Some(Platform::Windows));
+    }
+    // Reached, but uname did not answer: a restricted shell, a bare system.
+    Ok(None)
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
 fn last_line(s: &str) -> Option<String> {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(String::from)
 }
 
 /// ssh wants its directory to exist for known_hosts and control sockets.
 fn ensure_ssh_dir() {
-    let d = portable::home().join(".ssh");
+    let home = portable::home();
+    if home.as_os_str().is_empty() {
+        return;
+    }
+    let d = home.join(".ssh");
     if !d.exists() {
         let _ = std::fs::create_dir_all(&d);
         #[cfg(unix)]
@@ -196,6 +235,29 @@ mod tests {
         let w = h.wrap(&["echo".into(), "a b".into(), "it's".into()]);
         assert_eq!(w.last().unwrap(), "echo 'a b' 'it'\"'\"'s'");
         assert_eq!(w[w.len() - 3], "rig");
+    }
+
+    #[test]
+    fn with_the_accounts_own_home_ssh_keeps_its_own_known_hosts() {
+        // The test process runs with the real $HOME.
+        let w = Host::Ssh { alias: "rig".into(), allow_power: false }.wrap(&["true".into()]);
+        assert!(!w.iter().any(|a| a.starts_with("UserKnownHostsFile")), "{w:?}");
+        assert!(!w.iter().any(|a| a == "-F"), "{w:?}");
+    }
+
+    #[test]
+    fn the_probe_reads_hosts_as_they_are() {
+        use Platform::*;
+        let ok = |out: &str| classify(0, out, "");
+        assert_eq!(ok("Darwin\n"), Ok(Some(MacOS)));
+        assert_eq!(ok("welcome to the lab\nDarwin\n"), Ok(Some(MacOS)), "shell rc noise before the answer");
+        assert_eq!(ok("Linux\n"), Ok(Some(Linux)));
+        assert_eq!(ok("MINGW64_NT-10.0\n"), Ok(Some(Windows)));
+        assert_eq!(classify(1, "", "'uname' is not recognized as an internal or external command"), Ok(Some(Windows)));
+        assert_eq!(classify(127, "", "zsh:1: command not found: uname"), Ok(None), "reached, platform unknown");
+        assert_eq!(classify(1, "", "This account is restricted"), Ok(None), "a restricted shell is not Windows");
+        assert!(classify(127, "", "ssh: No such file or directory").unwrap_err().contains("not installed"));
+        assert!(classify(255, "", "ssh: connect to host x port 22: Connection refused").unwrap_err().contains("refused"));
     }
 
     #[test]

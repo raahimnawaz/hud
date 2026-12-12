@@ -91,8 +91,12 @@ host's shell startup files, and it keeps its history on the stick.
 
 hud's own hosts, the hosts in `~/.ssh/config` and running Tailscale peers
 become points on the sphere, linked to this one, with a list underneath.
-Reachability is a plain TCP connect to the SSH port: nothing logs in and
-nothing runs remotely. Each machine keeps the same spot between scans.
+Hosts from `~/.ssh/config` and Tailscale are checked with a plain TCP
+connect to the SSH port: nothing logs in. Hosts you add to `config.toml`
+are reached over SSH itself, through the shared connection, so the list
+shows what each one runs (`linux`, `macos`, `windows`) or `OFFLINE` with
+ssh's reason, and hud offers their power actions while they answer. Each
+machine keeps the same spot between scans.
 
 ### Hardware: direct schematic parsing
 
@@ -289,6 +293,17 @@ else. `ControlMaster`
 multiplexing is mandatory, not an optimization — a polling TUI would otherwise
 pay a full handshake per refresh. `allow_power` defaults to **false** per host.
 
+Measured against an sshd on this machine (127.0.0.1, so real hosts add
+their network round trip): the first probe, with the handshake, takes
+162 ms; a warm `ssh workstation true` through the shared connection
+averages 5.5 ms over 100 runs. When hud runs with a home that is not the
+account's (a stick, a test), ssh is pointed at that home's `.ssh/config`,
+`known_hosts` and control sockets; its default key files still come from
+the account's `~/.ssh` unless that config names others, and
+`/etc/ssh/ssh_config` is skipped. With the account's own home, your ssh
+settings are used as they are. An agent's local action never waits on a
+probe: hud reaches a host only for that host's own power actions.
+
 ### The catalogue
 
 ~90 engineering tools across CAD, EDA, robotics, embedded, networking, CAE, ML,
@@ -310,7 +325,7 @@ in the config folder; an entry with the same `id` replaces the shipped one.
 ## Status
 
 ```bash
-./run test           # 141 tests, no KiCad or network required
+./run test           # 150 tests, no KiCad or network required
 ```
 
 Three of them run the real binary end to end against a fresh stick and an
@@ -352,7 +367,8 @@ What is verified:
   has never been run.
 - **Docker socket streaming.** Container data comes from the `docker` CLI, not
   the socket. Fine at a 5-second interval; not "streaming".
-- **SSH hosts** are implemented but untested against a live remote.
+- **SSH hosts** run against a live sshd in the tests (a throwaway one on
+  127.0.0.1 with its own keys); a real remote machine is still to come.
 - **Linux and Windows platform backends** are written against documented
   behaviour and have not been run on real hosts.
 - **Gerber export / manufacturing packaging.**
@@ -521,20 +537,21 @@ tailscale = false      # leave Tailscale peers off the list
 processes = "apps"     # list only the processes of apps hud knows
 ```
 
-### 6. SSH against a live host
+### 6. SSH against a live host (built; the real workstation is next)
 
-Everything remote is gated behind this, and it is the single biggest gap
-between what the architecture supports and what has actually been run.
-`Host::Ssh` and the `Host` × `Platform` seam exist; what is missing is a real
-target. On the reference setup that means `sshd` inside WSL 2 plus Tailscale —
-Tailscale specifically, because WSL 2 sits behind NAT and the alternative is a
-`netsh interface portproxy` rule and a forwarded router port, which is worse
-security for more work. For portable mode this is the fallback when a
-machine allows nothing to run locally: the stick only carries the way home.
+Hosts in `config.toml` are reached over SSH, show what they run, take
+power actions behind the typed alias and `allow_power`, and read
+`OFFLINE` with ssh's reason when they go down. The tests run all of it
+against a throwaway sshd on 127.0.0.1: the platform read, the control
+master reused (a warm `ssh workstation true` averages 5.5 ms), and a host
+taken down marked offline without an error.
 
-Done when: `ssh workstation true` returns in <20ms warm under `ControlMaster`,
-a remote host appears in the console, and shutting it down marks it `OFFLINE`
-cleanly instead of raising.
+Still to run: the reference workstation, `sshd` inside WSL 2 reached over
+Tailscale. Tailscale specifically, because WSL 2 sits behind NAT and the
+alternative is a `netsh interface portproxy` rule and a forwarded router
+port, which is worse security for more work. For portable mode this is the
+fallback when a machine allows nothing to run locally: the stick only
+carries the way home.
 
 ### 7. Project environments and persistent sessions
 

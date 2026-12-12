@@ -403,9 +403,18 @@ fn command(c: &Command, roots: &[&Path]) -> Value {
 /// The actions hud offers, as the palette lists them. With a project, only
 /// that project's own. No argv: it names install paths and system binaries
 /// outside the project roots, and an agent acts by id.
+/// Which configured hosts to probe over SSH for their power actions.
+pub enum Remote<'a> {
+    All,
+    /// Only this alias: an agent asking for one remote action.
+    Only(&'a str),
+    None,
+}
+
 /// Every action hud offers on this machine, as the window would list them,
-/// duplicates kept so an id two commands share can be refused.
-pub fn offered(cfg: &Config) -> Vec<Command> {
+/// duplicates kept so an id two commands share can be refused. Remote power
+/// actions need a probe, which can take seconds, so the caller says which.
+pub fn offered(cfg: &Config, remote: Remote) -> Vec<Command> {
     let projects = discover(cfg);
     let mut out = ProjectsPanel { projects, ..Default::default() }.commands();
     let mut sys = SystemsPanel::new(cfg);
@@ -414,7 +423,11 @@ pub fn offered(cfg: &Config) -> Vec<Command> {
     // This machine, and each configured host that answers over SSH.
     let mut targets = BTreeMap::from([("local".to_string(), Target::local())]);
     let mut ms = machines::discover(cfg);
-    ms.retain(|m| m.alias.is_some());
+    ms.retain(|m| match (&remote, &m.alias) {
+        (Remote::All, Some(_)) => true,
+        (Remote::Only(a), Some(alias)) => alias == a,
+        _ => false,
+    });
     machines::probe_all(&mut ms);
     for m in ms {
         let (Some(alias), Some(true)) = (m.alias, m.online) else { continue };
@@ -431,7 +444,7 @@ fn actions(cfg: &Config, project: Option<&Project>) -> Value {
     let roots: Vec<&Path> = projects.iter().map(|p| p.root.as_path()).collect();
     let cmds = match project {
         Some(p) => App::unique(ProjectsPanel { projects: vec![p.clone()], ..Default::default() }.commands()),
-        None => App::unique(offered(cfg)),
+        None => App::unique(offered(cfg, Remote::All)),
     };
     let mut doc = json!({ "actions": cmds.iter().map(|c| command(c, &roots)).collect::<Vec<_>>() });
     if let Some(p) = project {

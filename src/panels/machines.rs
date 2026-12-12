@@ -108,7 +108,8 @@ pub fn discover(cfg: &Config) -> Vec<Machine> {
         out.push(Machine { name, host, port, source: "hud", alias: Some(h.alias.clone()), ..Default::default() });
     }
     for (alias, host, port) in ssh {
-        if !out.iter().any(|m| m.name == alias) {
+        // A labelled hud host is listed under its label: match the alias too.
+        if !out.iter().any(|m| m.name == alias || m.alias.as_deref() == Some(alias.as_str())) {
             out.push(Machine { name: alias, host, port, source: "ssh", ..Default::default() });
         }
     }
@@ -140,7 +141,7 @@ pub fn probe_all(ms: &mut [Machine]) {
                 }
                 match alias.filter(|_| !observing) {
                     Some(alias) => match (Host::Ssh { alias, allow_power: false }).probe() {
-                        Ok(pf) => (true, Some(pf), None),
+                        Ok(pf) => (true, pf, None),
                         Err(why) => (false, None, Some(why)),
                     },
                     None => (reachable(&h, p), None, None),
