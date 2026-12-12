@@ -598,10 +598,10 @@ impl App {
     /// that tool is not installed. Goes through dispatch like every action.
     fn open_with_tool(&mut self, tool: &str, path: &std::path::Path) {
         let platform = self.targets["local"].platform;
-        let launch = self.systems.apps.iter().find(|a| a.id == tool && a.status != Status::Absent).map(|a| a.launch.clone());
+        let app = self.systems.apps.iter().find(|a| a.id == tool && a.status != Status::Absent);
         let p = path.to_string_lossy();
-        let a = match launch {
-            Some(l) => platform.open_with(&l, &p),
+        let a = match app {
+            Some(app) => platform.open_with(&app.launch, app.open_file.as_ref(), &p),
             None => platform.open_path(&p),
         };
         self.dispatch(a);

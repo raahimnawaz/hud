@@ -81,18 +81,16 @@ impl Platform {
         Action::from_vec(format!("Force-kill {name}"), argv, Danger::Destructive)
     }
 
-    /// Open `path` with a catalogue app, given its `launch:` block: a macOS
-    /// bundle gets `open -a`, an `exec` gets the path appended. Anything else
-    /// falls back to the system opener.
-    pub fn open_with(self, launch: &serde_yaml::Value, path: &str) -> Action {
+    /// Open `path` with a catalogue app: a macOS bundle (`launch: {open: ...}`)
+    /// gets `open -a`; otherwise the entry's `open_file` argv, with `{}`
+    /// replaced by the path. `launch: {exec: ...}` alone says nothing about
+    /// taking a file, so without a template this falls back to the system
+    /// opener.
+    pub fn open_with(self, launch: &serde_yaml::Value, open_file: Option<&Vec<String>>, path: &str) -> Action {
         let bundle = launch.get("open").and_then(|v| v.as_str()).filter(|_| self == Platform::MacOS);
-        let exec: Option<Vec<String>> = launch.get("exec").and_then(|v| v.as_sequence()).map(|s| s.iter().filter_map(|x| x.as_str().map(String::from)).collect());
-        let argv = match (bundle, exec) {
-            (Some(b), _) => vec!["open".into(), "-a".into(), b.into(), path.into()],
-            (None, Some(mut e)) if !e.is_empty() => {
-                e.push(path.into());
-                e
-            }
+        let argv: Vec<String> = match (bundle, open_file) {
+            (Some(b), _) => vec!["open".into(), "-a".into(), crate::core::config::expand_path(b).to_string_lossy().into_owned(), path.into()],
+            (None, Some(t)) if !t.is_empty() => t.iter().map(|a| if a == "{}" { path.to_string() } else { a.clone() }).collect(),
             _ => return self.open_path(path),
         };
         Action::from_vec(format!("Open {path}"), argv, Danger::Safe).detached()
@@ -125,19 +123,28 @@ mod open_with_tests {
     #[test]
     fn bundle_apps_open_the_file() {
         let l: Value = serde_yaml::from_str("{open: /Applications/KiCad/KiCad.app}").unwrap();
-        assert_eq!(Platform::MacOS.open_with(&l, "/p/b.kicad_sch").argv, ["open", "-a", "/Applications/KiCad/KiCad.app", "/p/b.kicad_sch"]);
+        assert_eq!(Platform::MacOS.open_with(&l, None, "/p/b.kicad_sch").argv, ["open", "-a", "/Applications/KiCad/KiCad.app", "/p/b.kicad_sch"]);
     }
 
     #[test]
-    fn exec_apps_get_the_file_appended() {
-        let l: Value = serde_yaml::from_str("{exec: [kicad]}").unwrap();
-        let a = Platform::Linux.open_with(&l, "/p/b.kicad_sch");
-        assert_eq!(a.argv, ["kicad", "/p/b.kicad_sch"]);
+    fn bundles_under_home_are_expanded() {
+        let l: Value = serde_yaml::from_str("{open: \"~/Applications/Autodesk Fusion.app\"}").unwrap();
+        let a = Platform::MacOS.open_with(&l, None, "/p/x.f3d");
+        assert!(!a.argv[2].starts_with('~') && a.argv[2].ends_with("/Applications/Autodesk Fusion.app"), "{:?}", a.argv);
+    }
+
+    #[test]
+    fn exec_apps_need_an_open_file_template() {
+        let l: Value = serde_yaml::from_str("{exec: [ros2]}").unwrap();
+        assert_eq!(Platform::Linux.open_with(&l, None, "/p/x.bag").argv, Platform::Linux.open_path("/p/x.bag").argv);
+        let t = vec!["rviz2".to_string(), "-d".into(), "{}".into()];
+        let a = Platform::Linux.open_with(&l, Some(&t), "/p/x.rviz");
+        assert_eq!(a.argv, ["rviz2", "-d", "/p/x.rviz"]);
         assert!(a.detach && a.danger == Danger::Safe);
     }
 
     #[test]
     fn no_launch_falls_back_to_the_system_opener() {
-        assert_eq!(Platform::MacOS.open_with(&Value::Null, "/p/x").argv, Platform::MacOS.open_path("/p/x").argv);
+        assert_eq!(Platform::MacOS.open_with(&Value::Null, None, "/p/x").argv, Platform::MacOS.open_path("/p/x").argv);
     }
 }

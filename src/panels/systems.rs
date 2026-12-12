@@ -62,6 +62,8 @@ pub struct App {
     pub glyph: String,
     pub detect: Yaml,
     pub launch: Yaml,
+    /// How to open one file: argv with `{}` for the path (optional).
+    pub open_file: Option<Vec<String>>,
     pub actions: Vec<Yaml>,
     pub inspectors: Vec<Inspect>,
     pub status: Status,
@@ -103,6 +105,7 @@ impl App {
             glyph: s(raw, "glyph").unwrap_or_else(|| "·".into()),
             detect: block.get("detect").cloned().unwrap_or(Yaml::Null),
             launch: block.get("launch").cloned().unwrap_or(Yaml::Null),
+            open_file: argv(block.get("open_file").or_else(|| raw.get("open_file"))),
             actions: block.get("actions").or_else(|| raw.get("actions")).and_then(|v| v.as_sequence()).cloned().unwrap_or_default(),
             inspectors,
             id,
@@ -160,6 +163,7 @@ impl App {
     pub fn launch_action(&self) -> Option<Action> {
         let title = format!("Launch {}", self.name);
         if let Some(t) = s(&self.launch, "open") {
+            let t = crate::core::config::expand_path(&t).to_string_lossy().into_owned();
             return Some(Action::from_vec(title, vec!["open".into(), t], Danger::Safe).detached());
         }
         if let Some(a) = argv(self.launch.get("exec")) {
@@ -460,5 +464,23 @@ mod tests {
         let cfg = Config::load();
         let n = cfg.apps.iter().filter_map(|a| App::from_yaml(a, Platform::local())).count();
         assert!(n > 50, "{n} apps");
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn launching_a_bundle_under_home_expands_it() {
+        let raw: Yaml = serde_yaml::from_str("{id: fusion, launch: {open: \"~/Applications/Autodesk Fusion.app\"}}").unwrap();
+        let a = App::from_yaml(&raw, Platform::MacOS).unwrap().launch_action().unwrap();
+        assert!(!a.argv[1].starts_with('~'), "{:?}", a.argv);
+    }
+
+    #[test]
+    fn open_file_template_is_read() {
+        let raw: Yaml = serde_yaml::from_str("{id: rviz2, open_file: [rviz2, -d, \"{}\"]}").unwrap();
+        assert_eq!(App::from_yaml(&raw, Platform::Linux).unwrap().open_file, Some(vec!["rviz2".into(), "-d".into(), "{}".into()]));
     }
 }

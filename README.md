@@ -68,7 +68,9 @@ catalogue's. The list comes from git (committed and new files, never ignored
 ones; 17 ms on a 182-file repo), newest first, capped at 5,000 files. Enter
 opens a group, and Enter on a file opens it in its own program (`open -a
 KiCad.app` on a Mac), or with the system opener if that program is not
-installed. Opening a file goes through the same confirmation and audit path
+installed. A program started by a command line rather than an app bundle
+needs to say how it takes a file, e.g. `open_file: [rviz2, -d, "{}"]`;
+without that, the system opener is used. Opening a file goes through the same confirmation and audit path
 as every other action.
 
 `v` switches to an icon grid of the folder, with the disks it lives on
