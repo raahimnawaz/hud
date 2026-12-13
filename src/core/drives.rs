@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::core::platform::Platform;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Drive {
     pub name: String,
     pub mount: PathBuf,
@@ -20,9 +20,27 @@ pub struct Drive {
     pub stick: bool,
 }
 
+/// Drives and ports from the JSON file HUD_TEST_DRIVES names, in place of
+/// this machine's; debug builds only, for tests.
+pub fn fixture() -> Option<(Vec<Drive>, Vec<crate::core::serial::Port>)> {
+    #[derive(serde::Deserialize)]
+    struct F {
+        drives: Vec<Drive>,
+        ports: Vec<crate::core::serial::Port>,
+    }
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let f: F = serde_json::from_str(&std::fs::read_to_string(std::env::var_os("HUD_TEST_DRIVES")?).ok()?).ok()?;
+    Some((f.drives, f.ports))
+}
+
 /// Every mounted volume other than the boot volume and the system's own,
 /// with the stick hud runs from marked.
 pub fn list() -> Vec<Drive> {
+    if let Some((d, _)) = fixture() {
+        return d;
+    }
     let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else { return vec![] };
     let stick = crate::core::portable::active().map(|s| crate::core::drivecopy::mount_of(&s.root));
     let mut out: Vec<Drive> = disks

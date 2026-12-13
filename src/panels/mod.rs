@@ -1,4 +1,5 @@
 pub mod detect;
+pub mod drives;
 pub mod files;
 pub mod group;
 pub mod projects;

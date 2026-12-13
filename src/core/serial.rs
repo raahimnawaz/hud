@@ -6,10 +6,10 @@ use std::time::SystemTime;
 
 use serde_yaml::Value as Yaml;
 
-use crate::core::action::{Command, Danger};
+use crate::core::action::Command;
 use crate::core::driverules::{files_under, job_command, newest, Pick};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Port {
     pub path: String,
     pub vid: Option<u16>,
@@ -61,6 +61,9 @@ pub fn name(vid: u16, pid: u16, table: &[BoardEntry]) -> Option<&BoardEntry> {
 /// The serial ports now. On macOS only the call-out devices (cu.*), and
 /// not the Bluetooth and debug-console ones every Mac has.
 pub fn ports() -> Vec<Port> {
+    if let Some((_, p)) = crate::core::drives::fixture() {
+        return p;
+    }
     let t = table();
     let mut out: Vec<Port> = serialport::available_ports()
         .unwrap_or_default()
@@ -151,6 +154,7 @@ pub fn flash_commands(ports: &[Port], projects: &[(String, PathBuf, Option<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::action::Danger;
 
     fn port(path: &str, vid: u16, pid: u16) -> Port {
         let t = table();

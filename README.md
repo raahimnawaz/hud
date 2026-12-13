@@ -322,7 +322,7 @@ last few characters of each find.
 | `ctrl+p` or `:` | command palette: everything lives here |
 | `enter` | the palette, narrowed to the selected project or app |
 | `tab` | move between projects, the pane and systems |
-| `1` `2` `3` `4` | detail, files, terminal, jobs (also alt+1–4) |
+| `1` `2` `3` `4` `5` | detail, files, terminal, jobs, drives (also alt+1–5) |
 | `x` `d` | in jobs: stop, detach |
 | `v` | in files: by tool, or the folder grid |
 | `e` `c` `f` | engage, open in VS Code, reveal in Finder |

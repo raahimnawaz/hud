@@ -82,6 +82,7 @@ pub enum Tab {
     Files,
     Terminal,
     Jobs,
+    Drives,
 }
 
 /// What an unlock leads to once the machine name is typed.
@@ -171,6 +172,7 @@ pub struct App {
     /// Jobs this hud started (target, session) not yet seen in a scan.
     launched: Vec<(String, String, Instant)>,
     pub jobs: crate::panels::jobs::JobsPanel,
+    pub drives: crate::panels::drives::DrivesPanel,
     inspect_id: Arc<Mutex<Option<String>>>,
     pending: usize,
     /// Actions started and not yet reported back.
@@ -300,6 +302,7 @@ impl App {
             sessions_due: false,
             launched: vec![],
             jobs: Default::default(),
+            drives: Default::default(),
             inspect_id,
             // Projects, systems and sessions; and the first machine probe
             // when there are hosts, so a job for one can start at once.
@@ -472,10 +475,12 @@ impl App {
     // ----- ticking ----------------------------------------------------------
 
     pub fn tick(&mut self, dt: f32) {
+        self.drives.poll(&self.projects.projects, &self.cfg, false);
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Projects(p) => {
                     self.projects.absorb(p);
+                    self.drives.poll(&self.projects.projects, &self.cfg, true);
                     self.pending = self.pending.saturating_sub(1);
                 }
                 Msg::Systems(a) => {
@@ -598,6 +603,7 @@ impl App {
         out.extend(power_commands(&self.targets));
         out.extend(crate::panels::jobs::session_commands(&self.jobs.sessions, &self.targets));
         crate::panels::jobs::restart_finished(&mut out, &self.jobs.sessions);
+        out.extend(self.drives.commands.iter().cloned());
         out
     }
 
@@ -949,10 +955,22 @@ impl App {
                 self.focus = Focus::Projects;
                 return;
             }
-            KeyCode::Char(c @ '1'..='4') if digit || alt => {
-                return self.select_tab([Tab::Detail, Tab::Files, Tab::Terminal, Tab::Jobs][(c as u8 - b'1') as usize]);
+            KeyCode::F(5) => return self.select_tab(Tab::Drives),
+            KeyCode::Char(c @ '1'..='5') if digit || alt => {
+                return self.select_tab([Tab::Detail, Tab::Files, Tab::Terminal, Tab::Jobs, Tab::Drives][(c as u8 - b'1') as usize]);
             }
             _ => {}
+        }
+        if self.focus == Focus::Pane && self.tab == Tab::Drives {
+            match k.code {
+                KeyCode::Up | KeyCode::Char('k') => return self.drives.move_by(-1),
+                KeyCode::Down | KeyCode::Char('j') => return self.drives.move_by(1),
+                KeyCode::Enter => {
+                    self.modal = Some(Modal::Palette { query: self.drives.selected_query().unwrap_or_default(), sel: 0 });
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.focus == Focus::Pane && self.tab == Tab::Jobs {
             let project = self.projects.selected().cloned();
@@ -1284,9 +1302,10 @@ impl App {
             Tab::Files => self.files.status(),
             Tab::Terminal => self.term.as_ref().map(|x| x.status()).unwrap_or_default(),
             Tab::Jobs => self.jobs.status(),
+            Tab::Drives => self.drives.status(),
         };
         let mut title = vec![Span::raw(" ")];
-        for (i, (tab, name)) in [(Tab::Detail, "DETAIL"), (Tab::Files, "FILES"), (Tab::Terminal, "TERMINAL"), (Tab::Jobs, "JOBS")].into_iter().enumerate() {
+        for (i, (tab, name)) in [(Tab::Detail, "DETAIL"), (Tab::Files, "FILES"), (Tab::Terminal, "TERMINAL"), (Tab::Jobs, "JOBS"), (Tab::Drives, "DRIVES")].into_iter().enumerate() {
             let style = if tab == self.tab {
                 Style::new().fg(if focused { t.accent } else { t.fg }).add_modifier(Modifier::BOLD)
             } else {
@@ -1324,6 +1343,7 @@ impl App {
                 let project = self.projects.selected().cloned();
                 self.jobs.render(inner, f.buffer_mut(), t, focused, project.as_ref())
             }
+            Tab::Drives => self.drives.render(inner, f.buffer_mut(), t, focused),
             Tab::Terminal => match self.term.as_mut() {
                 Some(term) => term.render(inner, f.buffer_mut(), t, focused),
                 None => {
@@ -1433,11 +1453,12 @@ impl App {
         let mut spans = vec![];
         let keys: &[(&str, &str)] = match (self.focus, self.tab) {
             (Focus::Pane, Tab::Terminal) if self.term.is_some() => &[("^]", "leave shell"), ("⇧pgup", "scroll back"), ("^q", "quit hud")],
-            (Focus::Pane, Tab::Jobs) => &[("↑↓", "move"), ("enter", "attach/start"), ("d", "detach"), ("x", "stop"), ("1-4", "detail/files/term/jobs"), ("^q", "quit")],
-            (Focus::Pane, Tab::Files) if self.files_by_tool => &[("↑↓", "move"), ("enter", "open"), ("v", "folders"), ("1-4", "detail/files/term/jobs"), ("^q", "quit")],
-            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("v", "by tool"), ("1-4", "detail/files/term/jobs"), ("^q", "quit")],
+            (Focus::Pane, Tab::Drives) => &[("↑↓", "move"), ("enter", "actions"), ("1-5", "detail/files/term/jobs/drives"), ("^q", "quit")],
+            (Focus::Pane, Tab::Jobs) => &[("↑↓", "move"), ("enter", "attach/start"), ("d", "detach"), ("x", "stop"), ("1-5", "detail/files/term/jobs/drives"), ("^q", "quit")],
+            (Focus::Pane, Tab::Files) if self.files_by_tool => &[("↑↓", "move"), ("enter", "open"), ("v", "folders"), ("1-5", "detail/files/term/jobs/drives"), ("^q", "quit")],
+            (Focus::Pane, Tab::Files) => &[("arrows", "move"), ("enter", "open"), ("⌫", "up"), (".", "hidden"), ("o", "reveal"), ("v", "by tool"), ("1-5", "detail/files/term/jobs/drives"), ("^q", "quit")],
             (Focus::Systems, _) => &[("^q", "quit"), ("tab", "focus"), ("enter", "actions"), ("i", "installed"), ("r", "refresh"), ("^p", "commands")],
-            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1-4", "detail/files/term/jobs"), ("enter", "actions"), ("u", "uncommitted"), ("^p", "commands")],
+            _ => &[("^q", "quit"), ("r", "refresh"), ("t", "theme"), ("tab", "focus"), ("1-5", "detail/files/term/jobs/drives"), ("enter", "actions"), ("u", "uncommitted"), ("^p", "commands")],
         };
         for (k, d) in keys {
             spans.push(Span::styled(format!(" {k} "), key));

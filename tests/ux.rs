@@ -143,3 +143,44 @@ fn the_top_bar_shows_a_chosen_machine_name() {
     assert!(s.contains("workbench ·"), "{s}");
     assert!(!s.contains(&host), "the real hostname still shows:\n{s}");
 }
+
+/// hud with drives and serial ports read from a fixture rather than this
+/// machine (debug builds only).
+fn hud_with_drives(home: &Path, keys: &str) -> String {
+    let fixture = home.join("drives.json");
+    std::fs::write(
+        &fixture,
+        r#"{"drives":[{"name":"BACKUP","mount":"/Volumes/BACKUP","device":"/dev/disk4s1","used":12000000000,"total":64000000000,"fs":"exfat","removable":true,"boot":false,"stick":false}],
+            "ports":[{"path":"/dev/cu.usbmodem1101","vid":12346,"pid":4097,"product":null,"board":"ESP32-S3","family":"esp32s3"}]}"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hud"))
+        .args(["--snapshot", "160x46", "--keys", keys])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", home)
+        .env("TERM", "xterm-256color")
+        .env("HUD_TEST_DRIVES", &fixture)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn drives_tab_shows_drives_and_ports() {
+    let h = home();
+    let s = hud_with_drives(h.path(), "5");
+    assert!(s.contains("5 DRIVES"), "tab title:\n{s}");
+    assert!(s.contains("BACKUP"), "{s}");
+    assert!(s.contains("mirror · 3 projects"), "{s}");
+    assert!(s.contains("SERIAL"), "{s}");
+    assert!(s.contains("ESP32-S3") && s.contains("303a:1001"), "{s}");
+}
+
+#[test]
+fn drive_actions_are_in_the_palette() {
+    let h = home();
+    let s = hud_with_drives(h.path(), ":Mirror rover");
+    assert!(s.contains("Mirror rover to BACKUP"), "{s}");
+}
