@@ -57,6 +57,9 @@ pub struct Action {
     pub target: Option<String>,
     /// Asked for by an agent through `hud mcp`, not by the owner's keys.
     pub agent: bool,
+    /// For a DESTRUCTIVE action, what the owner types to confirm it, such as
+    /// the name of the drive it erases; None types CONFIRM or the host alias.
+    pub phrase: Option<String>,
 }
 
 impl Action {
@@ -69,11 +72,12 @@ impl Action {
             is_power: false,
             target: None,
             agent: false,
+            phrase: None,
         }
     }
 
     pub fn from_vec(title: impl Into<String>, argv: Vec<String>, danger: Danger) -> Self {
-        Action { title: title.into(), argv, danger, detach: false, is_power: false, target: None, agent: false }
+        Action { title: title.into(), argv, danger, detach: false, is_power: false, target: None, agent: false, phrase: None }
     }
 
     pub fn detached(mut self) -> Self {

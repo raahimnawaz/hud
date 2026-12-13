@@ -31,6 +31,10 @@ pub fn socket_path() -> PathBuf {
 /// can run tasks on open, and an unmarked apps.yaml action runs any argv.
 pub const AGENT_SAFE: &str = "agent-safe";
 
+/// A command tagged this is the owner's alone: an agent can neither list
+/// nor ask for it, such as erasing a drive.
+pub const OWNER_ONLY: &str = "owner-only";
+
 /// The one command with this id, as an agent's action: marked as the
 /// agent's, and raised to CAUTION unless it is tagged agent-safe. Two
 /// commands with one id is an error, not a choice.
@@ -39,6 +43,9 @@ pub fn resolve(cmds: Vec<Command>, id: &str) -> Result<Action, String> {
     let (Some(cmd), None) = (hits.next(), hits.next()) else {
         return Err(format!("hud offers no single action {id:?}; list_actions gives the ids"));
     };
+    if cmd.tags.iter().any(|t| t == OWNER_ONLY) {
+        return Err(format!("{id} is the owner's to run; agents can't ask for it"));
+    }
     let mut action = cmd.action;
     action.agent = true;
     if !cmd.tags.iter().any(|t| t == AGENT_SAFE) {
@@ -155,5 +162,24 @@ pub fn ask_window(id: &str, cfg: &Config) -> Asked {
     match BufReader::new((&stream).take(1 << 20)).read_line(&mut line) {
         Ok(n) if n > 0 => serde_json::from_str(&line).map(Asked::Answered).unwrap_or(Asked::Closed),
         _ => Asked::Closed,
+    }
+}
+
+#[cfg(test)]
+mod owner_only_tests {
+    use super::*;
+    use crate::core::action::{Action, Command, Danger};
+
+    #[test]
+    fn owner_only_commands_cannot_be_resolved() {
+        let cmd = Command {
+            id: "drives.erase.BACKUP".into(),
+            title: "Erase BACKUP".into(),
+            subtitle: String::new(),
+            action: Action::new("Erase BACKUP", &["true"], Danger::Destructive),
+            tags: vec![OWNER_ONLY.into()],
+        };
+        let err = resolve(vec![cmd], "drives.erase.BACKUP").unwrap_err();
+        assert!(err.contains("owner's"), "{err}");
     }
 }

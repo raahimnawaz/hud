@@ -22,7 +22,7 @@ use crate::core::audit::AuditLog;
 use crate::core::config::Config;
 use crate::core::host::Host;
 use crate::core::portable::{self, KnownMachines, Stick};
-use crate::core::target::{gate_for, power_action, run_action, Gate, RunError, Target};
+use crate::core::target::{gate_for_action, power_action, run_action, Gate, RunError, Target};
 use crate::panels::bytool::{ByToolView, ProjectFiles};
 use crate::panels::files::FilesView;
 use crate::panels::machines::{self, Machine};
@@ -623,7 +623,7 @@ impl App {
             self.notify(format!("unknown target {key}"), true);
             return;
         };
-        match gate_for(action.danger, target) {
+        match gate_for_action(&action, target) {
             Gate::None => self.run(action),
             gate => {
                 if action.danger == Danger::Destructive {
@@ -692,7 +692,7 @@ impl App {
             return;
         }
         // The owner's own gate, and at least a keypress even for SAFE.
-        let gate = match self.targets.get(&Self::target_key(&action)).map(|t| gate_for(action.danger, t)) {
+        let gate = match self.targets.get(&Self::target_key(&action)).map(|t| gate_for_action(&action, t)) {
             Some(Gate::None) | None => Gate::Keypress,
             Some(g) => g,
         };

@@ -501,6 +501,8 @@ fn actions(cfg: &Config, project: Option<&Project>) -> Value {
         Some(p) => App::unique(ProjectsPanel { projects: vec![p.clone()], ..Default::default() }.commands()),
         None => App::unique(offered(cfg, Remote::All)),
     };
+    // What an agent may not ask for, it is not shown either.
+    let cmds: Vec<&Command> = cmds.iter().filter(|c| !c.tags.iter().any(|t| t == crate::agent::OWNER_ONLY)).collect();
     let mut doc = json!({ "actions": cmds.iter().map(|c| command(c, &roots)).collect::<Vec<_>>() });
     if let Some(p) = project {
         doc["project"] = project_head(p);

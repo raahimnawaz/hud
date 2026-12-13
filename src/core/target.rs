@@ -93,6 +93,15 @@ pub fn gate_for(danger: Danger, target: &Target) -> Gate {
     }
 }
 
+/// The gate for this action: its own phrase, when it names one and is
+/// DESTRUCTIVE, else the gate its danger and target call for.
+pub fn gate_for_action(a: &Action, target: &Target) -> Gate {
+    match (&a.phrase, a.danger) {
+        (Some(p), Danger::Destructive) => Gate::Type(p.clone()),
+        _ => gate_for(a.danger, target),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +130,18 @@ mod tests {
         let a = power_action(PowerOp::Shutdown, "rig-01", &t);
         assert!(matches!(run_action(&a, &mut t), Err(RunError::PowerDenied(_))));
         assert!(t.online, "a refused action must not touch the target");
+    }
+
+    #[test]
+    fn a_phrase_replaces_confirm_for_destructive() {
+        let local = Target::local();
+        let mut a = Action::new("Erase BACKUP", &["true"], Danger::Destructive);
+        a.phrase = Some("BACKUP".into());
+        assert_eq!(gate_for_action(&a, &local), Gate::Type("BACKUP".into()));
+        a.danger = Danger::Caution;
+        assert_eq!(gate_for_action(&a, &local), Gate::Keypress);
+        a.phrase = None;
+        a.danger = Danger::Destructive;
+        assert_eq!(gate_for_action(&a, &local), Gate::Type("CONFIRM".into()));
     }
 }
