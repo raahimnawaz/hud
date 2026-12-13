@@ -110,6 +110,29 @@ Hierarchical sheets are followed from the root (the sheet nothing references),
 power symbols and library definitions are left out, and parts without a
 footprint are named.
 
+### Drives and boards
+
+The Drives tab (`5`) lists what is plugged in beside hud, and serial ports
+named by the board behind them (`ESP32-S3`, `CH340 adapter`, or `unknown` with
+its USB ids). `~/.config/hud/drives.yaml` says what a drive is for, matched by
+its volume name; these ship as defaults:
+
+```yaml
+- match: BACKUP                  # case ignored; PRINTER* matches a prefix
+  mirror: projects               # or a list of folders
+- match: RPI-RP2                 # a Pico in bootloader mode is a drive
+  newest: { ext: [uf2], from: projects, verb: Flash }
+```
+
+Rules only offer; nothing runs on plug-in. Mirror never deletes on the drive,
+and any file a copy would overwrite is first saved under `snapshots/` in hud's
+data folder. Copy and eject are `CAUTION`, and eject waits for a copy to that
+drive to finish. Erase is `DESTRUCTIVE`: you type the drive's name, it keeps
+the drive's format and name, it is refused for the boot disk and the stick,
+and no agent can list or ask for it. An ESP32-S3 flashes through `esptool` as
+a job; a project can name its image with `flash_image:` in projects.yaml.
+Eject is macOS and Linux, erase macOS only.
+
 ### Tools and probes
 
 About 90 engineering tools are in the catalogue (CAD, EDA, robotics, embedded,
@@ -150,6 +173,7 @@ hud files rover --json         # rover's files by the tool that opens them
 hud bom motor --json           # the KiCad BOM
 hud apps docker --json         # one tool, with its probes
 hud machines --json            # your machines and whether they answer
+hud drives --json              # drives and ports beside hud, and their offers
 hud sessions --json            # jobs, here and on your hosts
 hud actions rover --json       # what hud can do for rover: id, danger, target
 ```
@@ -210,7 +234,7 @@ takes 5.5 ms locally and 23 ms to the reference workstation over Tailscale.
 ## Status
 
 ```bash
-./run test           # 193 tests, no KiCad or network required
+./run test           # 225 tests, no KiCad or network required
 ```
 
 **Portable mode** (macOS so far): `./run stick /Volumes/HUD`, then start the
@@ -260,18 +284,14 @@ everything that isn't the host, and **tmux** keeps jobs alive.
 Done: 1 files by tool, 2 JSON commands, 3 MCP server, 4 agent actions with
 approval ([design](docs/superpowers/specs/2026-12-11-agent-access-design.md)),
 5 demo GIF, 6 SSH against a live host, 7 persistent sessions, 8 background
-jobs and notifications. What needs only software comes before what needs
+jobs and notifications, 9 drives and boards
+([design](docs/superpowers/specs/2026-12-13-drives-and-boards-design.md);
+board flashing still to be tried on a real board). What needs only software comes before what needs
 hardware, a second machine or money.
 
 **7. Environments and layouts.** A project with `flake.nix` gets **Enter
 environment** (`nix develop` on the sidecar or workstation), and Engage builds
 a tmux window split into editor, build, serial monitor and logs. Waits on Nix.
-
-**9. Drives and boards.** Drives plugged in beside the stick, with per-drive
-rules (mirror a project to `BACKUP`, offer the latest G-code to a printer
-card); copy and eject `CAUTION`, erase `DESTRUCTIVE`. Boards in bootloader
-mode (RP2040, ESP32-S3) flashed in one action; serial ports listed with the
-board named.
 
 **10. Portable mode, finished.** On machines that matter an unknown USB drive
 is the threat, so hud must be something IT can approve: signed binaries and a

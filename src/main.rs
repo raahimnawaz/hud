@@ -34,6 +34,8 @@ commands (print JSON once and exit, for scripts and agents):
   hud bom PROJECT --json        the KiCad bill of materials
   hud apps [APP] --json         installed and running tools; naming one runs its probes
   hud machines --json           your machines and whether they answer
+  hud drives --json             drives and serial ports beside hud, and what
+                                each drive's rule offers
   hud sessions --json           jobs running in tmux, here and on your hosts
   hud actions [PROJECT] --json  the actions hud offers: id, danger and target
   hud mcp                       the same reads as an MCP server on stdio, for agents

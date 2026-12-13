@@ -21,7 +21,7 @@ use crate::panels::machines;
 use crate::panels::projects::{discover, scan, scan_these, Project, ProjectsPanel, RepoState};
 use crate::panels::systems::{run_inspector, Status, SystemsPanel};
 
-pub const COMMANDS: [&str; 8] = ["status", "files", "bom", "apps", "machines", "sessions", "actions", "mcp"];
+pub const COMMANDS: [&str; 9] = ["status", "files", "bom", "apps", "machines", "drives", "sessions", "actions", "mcp"];
 
 /// Flags whose next argument is their value, not a command word.
 const VALUED: [&str; 8] = ["--portable", "--snapshot", "--keys", "--theme", "--svg", "--wait", "--after", "--make-stick"];
@@ -63,6 +63,7 @@ pub fn document(cmd: &str, name: Option<&str>, cfg: &Config) -> Result<Value, St
         ("status", Some(project)) => status_of(cfg, project)?,
         ("apps", n) => apps(cfg, n)?,
         ("machines", _) => machines(cfg),
+        ("drives", _) => drives(cfg),
         ("sessions", _) => sessions(cfg),
         ("actions", None) => actions(cfg, None),
         (cmd @ ("files" | "bom" | "actions"), Some(n)) => {
@@ -335,6 +336,31 @@ fn apps(cfg: &Config, name: Option<&str>) -> Result<Value, String> {
     Ok(json!({ "apps": list, "known": known }))
 }
 
+fn drive_panel(cfg: &Config) -> crate::panels::drives::DrivesPanel {
+    let mut d = crate::panels::drives::DrivesPanel::default();
+    d.poll(&discover(cfg), cfg, true);
+    d
+}
+
+/// Drives and serial ports beside hud, what each drive's rule offers (an
+/// agent sees no owner-only offer, such as erase) and why a rule offered
+/// nothing.
+fn drives(cfg: &Config) -> Value {
+    let d = drive_panel(cfg);
+    let offers: Vec<Value> = d
+        .commands
+        .iter()
+        .filter(|c| !c.tags.iter().any(|t| t == crate::agent::OWNER_ONLY))
+        .map(|c| json!({ "id": c.id, "title": c.title, "danger": c.action.danger.name() }))
+        .collect();
+    json!({
+        "drives": d.drives,
+        "ports": d.ports,
+        "offers": offers,
+        "notes": d.notes.iter().map(|(what, note)| json!({ "on": what, "note": note })).collect::<Vec<_>>(),
+    })
+}
+
 fn machines(cfg: &Config) -> Value {
     let mut ms = machines::discover(cfg);
     machines::probe_all(&mut ms);
@@ -465,6 +491,7 @@ pub fn offered(cfg: &Config, remote: Remote) -> Vec<Command> {
         targets.insert(alias.clone(), Target { host: crate::core::host::Host::Ssh { alias, allow_power }, platform, online: true, detail: String::new() });
     }
     out.extend(power_commands(&targets));
+    out.extend(drive_panel(cfg).commands);
     let hosts: Vec<(String, crate::core::host::Host)> = targets.iter().map(|(k, t)| (k.clone(), t.host.clone())).collect();
     let found = crate::panels::jobs::scan(hosts, false).0;
     out.extend(crate::panels::jobs::session_commands(&found, &targets));

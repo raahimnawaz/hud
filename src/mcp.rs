@@ -63,6 +63,7 @@ fn tools() -> Value {
             json!({ "type": "object", "properties": { "app": { "type": "string", "description": "App id or name; runs that app's read-only probe commands" } } }),
             true,
         ),
+        tool("list_drives", "Drives mounted beside hud (name, mount, size, format, removable, boot, stick) and serial ports named by board from their USB ids; what each drive's drives.yaml rule offers (ids for run_action: mirror, copy, eject; erase is the owner's alone and never listed) and notes on rules that offered nothing.", none.clone(), false),
         tool("list_machines", "The owner's machines from hud's config, ~/.ssh/config and Tailscale, and whether each answers on its SSH port.", none.clone(), true),
         tool("list_actions", "The actions hud offers, with id, danger (SAFE, CAUTION, DESTRUCTIVE) and target machine. Reading only: nothing here runs them.", project(false), false),
         json!({
@@ -181,6 +182,7 @@ impl Server<'_> {
             "project_bom" => document("bom", Some(&need("project")?), self.cfg),
             "list_apps" => document("apps", text("app")?.as_deref(), self.cfg),
             "list_machines" => document("machines", None, self.cfg),
+            "list_drives" => document("drives", None, self.cfg),
             "list_actions" => document("actions", text("project")?.as_deref(), self.cfg),
             "audit_tail" => {
                 let n = match args.get("lines") {

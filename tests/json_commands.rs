@@ -440,3 +440,38 @@ fn times_come_as_iso_too() {
     let file = &f["groups"][0]["files"][0];
     assert_eq!(iso(&file["modified_at"]).timestamp(), file["modified"].as_i64().unwrap(), "{file}");
 }
+
+fn with_drives(home: &Path, args: &[&str]) -> Value {
+    let fixture = home.join("drives.json");
+    std::fs::write(
+        &fixture,
+        r#"{"drives":[{"name":"BACKUP","mount":"/Volumes/BACKUP","device":"/dev/disk4s1","used":1,"total":2,"fs":"exfat","removable":true,"boot":false,"stick":false}],"ports":[{"path":"/dev/cu.usbmodem1101","vid":12346,"pid":4097,"product":null,"board":"ESP32-S3","family":"esp32s3"}]}"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hud"))
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", home)
+        .env("HUD_TEST_DRIVES", &fixture)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn drives_json_lists_fixture_drives_and_hides_erase_from_actions() {
+    let h = home();
+    let v = with_drives(h.path(), &["drives", "--json"]);
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["drives"][0]["name"], "BACKUP", "{v}");
+    assert_eq!(v["ports"][0]["board"], "ESP32-S3");
+    let offers: Vec<&str> = v["offers"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
+    assert!(offers.contains(&"drives.mirror.rover.BACKUP"), "{offers:?}");
+    assert!(!offers.iter().any(|i| i.starts_with("drives.erase.")), "{offers:?}");
+    let a = with_drives(h.path(), &["actions", "--json"]);
+    let ids: Vec<&str> = a["actions"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"drives.eject.BACKUP"), "{ids:?}");
+    assert!(!ids.iter().any(|i| i.starts_with("drives.erase.")), "{ids:?}");
+}

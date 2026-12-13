@@ -53,6 +53,7 @@ impl Server {
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", home)
+            .envs(home.join("drives.json").is_file().then(|| ("HUD_TEST_DRIVES", home.join("drives.json"))))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -117,7 +118,7 @@ fn cli(home: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-const TOOLS: [&str; 8] = ["list_projects", "project_files", "project_bom", "list_apps", "list_machines", "list_actions", "audit_tail", "run_action"];
+const TOOLS: [&str; 9] = ["list_projects", "project_files", "project_bom", "list_apps", "list_machines", "list_drives", "list_actions", "audit_tail", "run_action"];
 
 #[test]
 fn lists_its_tools_with_schemas() {
@@ -335,4 +336,19 @@ fn list_projects_can_name_one_even_one_called_dirty() {
     assert_eq!(ids(&s.tool("list_projects", json!({ "project": "rover", "dirty_only": true }))), Vec::<String>::new());
     std::fs::write(h.path().join("rover/new.txt"), "x").unwrap();
     assert_eq!(ids(&s.tool("list_projects", json!({ "project": "rover", "dirty_only": true, "x": 1 }))), ["rover"]);
+}
+
+#[test]
+fn list_drives_matches_the_command_and_erase_is_refused() {
+    let h = home();
+    let fixture = h.path().join("drives.json");
+    std::fs::write(&fixture, r#"{"drives":[{"name":"BACKUP","mount":"/Volumes/BACKUP","device":"","used":1,"total":2,"fs":"exfat","removable":true,"boot":false,"stick":false}],"ports":[]}"#).unwrap();
+    let mut s = Server::start(h.path(), &[]);
+    let v = s.tool("list_drives", json!({}));
+    assert_eq!(v["drives"][0]["name"], "BACKUP", "{v}");
+    let out = Command::new(env!("CARGO_BIN_EXE_hud")).args(["drives", "--json"]).env_clear().env("PATH", std::env::var("PATH").unwrap()).env("HOME", h.path()).env("HUD_TEST_DRIVES", &fixture).output().unwrap();
+    assert_eq!(v, serde_json::from_slice::<Value>(&out.stdout).unwrap());
+    let r = s.call("tools/call", json!({ "name": "run_action", "arguments": { "id": "drives.erase.BACKUP" } }));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("owner's"), "{r}");
 }
