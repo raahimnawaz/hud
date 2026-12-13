@@ -106,3 +106,47 @@ fn a_missing_destination_is_no_longer_mounted() {
     let out = run(h.path(), &["drive", "mirror", s(h.path()), s(&gone.join("rover"))]);
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn eject_waits_for_a_running_copy() {
+    let h = tempfile::tempdir().unwrap();
+    let mount = h.path().join("BACKUP");
+    std::fs::create_dir_all(&mount).unwrap();
+    // A mirror holds the drive's lock while a slow source is read: here a
+    // stand-in that holds it through `hud drive hold` for 600 ms.
+    let mut holder = Command::new(env!("CARGO_BIN_EXE_hud"))
+        .args(["drive", "hold", s(&mount), "600"])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", h.path())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(holder.stdout.take().unwrap()), &mut line).unwrap();
+    assert_eq!(line.trim(), "holding");
+    let started = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_hud"))
+        .args(["drive", "eject", s(&mount)])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", h.path())
+        .env("HUD_TEST_EJECT", "1")
+        .output()
+        .unwrap();
+    let waited = started.elapsed();
+    holder.wait().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("waiting for a copy to"), "{text}");
+    assert!(text.contains("ejected"), "{text}");
+    assert!(waited.as_millis() >= 200, "eject returned after {waited:?}, before the copy let go");
+}
+
+#[test]
+fn erase_refuses_the_boot_volume_from_the_command_line() {
+    let h = tempfile::tempdir().unwrap();
+    let out = run(h.path(), &["drive", "erase", "/"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refusing"), "{}", String::from_utf8_lossy(&out.stderr));
+}

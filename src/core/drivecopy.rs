@@ -15,11 +15,24 @@ const SKIP_DIRS: [&str; 6] = [".venv", "venv", "target", "node_modules", "__pyca
 
 pub fn main(args: &[String]) -> i32 {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["eject", mount] => return eject(Path::new(mount)),
+        ["erase", mount] => return erase(Path::new(mount)),
+        // Tests only: hold a drive's lock as a running copy would.
+        ["hold", mount, ms] if cfg!(debug_assertions) => {
+            let _l = lock(Path::new(mount), "").expect("lock");
+            println!("holding");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0)));
+            return 0;
+        }
+        _ => {}
+    }
     let result = match a.as_slice() {
         ["copy", src, dest] => copy(Path::new(src), Path::new(dest)),
         ["mirror", src, dest] => mirror(Path::new(src), Path::new(dest)),
         _ => {
-            eprintln!("usage: hud drive copy FILE DEST_DIR | mirror SRC_DIR DEST_DIR");
+            eprintln!("usage: hud drive copy FILE DEST_DIR | mirror SRC_DIR DEST_DIR | eject MOUNT | erase MOUNT");
             return 2;
         }
     };
@@ -32,6 +45,74 @@ pub fn main(args: &[String]) -> i32 {
             eprintln!("hud: {e}");
             1
         }
+    }
+}
+
+/// The drive mounted at `mount`, as hud lists drives now.
+fn mounted(mount: &Path) -> Option<crate::core::drives::Drive> {
+    crate::core::drives::list().into_iter().find(|d| d.mount == mount)
+}
+
+/// Wait for any copy to the drive, then eject it.
+fn eject(mount: &Path) -> i32 {
+    let _lock = match lock(mount, &format!("waiting for a copy to {} to finish", mount.display())) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("hud: {e}");
+            return 1;
+        }
+    };
+    // Tests stand in for the OS's eject; release builds never do.
+    if cfg!(debug_assertions) && std::env::var_os("HUD_TEST_EJECT").is_some() {
+        println!("ejected {}", mount.display());
+        return 0;
+    }
+    let Some(d) = mounted(mount) else {
+        eprintln!("hud: {}", gone(mount));
+        return 1;
+    };
+    let Some(argv) = crate::core::drives::eject_argv(crate::core::platform::Platform::local(), &d) else {
+        eprintln!("hud: refusing to eject {}: the boot volume, the stick, or an OS hud doesn't eject on", mount.display());
+        return 2;
+    };
+    finish(&argv, &format!("ejected {}", d.name))
+}
+
+/// Erase the drive in its own format and name. Checked again here, whatever
+/// offered it: never the boot volume, never the stick.
+fn erase(mount: &Path) -> i32 {
+    let stick = portable::active().map(|s| mount_of(&s.root));
+    if mount == Path::new("/") || stick.as_deref() == Some(mount) {
+        eprintln!("hud: refusing to erase {}: it is the boot volume or the stick hud runs from", mount.display());
+        return 2;
+    }
+    let Some(d) = mounted(mount) else {
+        eprintln!("hud: {}", gone(mount));
+        return 1;
+    };
+    let Some(argv) = crate::core::drives::erase_argv(crate::core::platform::Platform::local(), &d) else {
+        eprintln!("hud: refusing to erase {}: hud can't recreate its format ({}) here", mount.display(), d.fs);
+        return 2;
+    };
+    let _lock = match lock(mount, &format!("waiting for a copy to {} to finish", mount.display())) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("hud: {e}");
+            return 1;
+        }
+    };
+    finish(&argv, &format!("erased {}", d.name))
+}
+
+fn finish(argv: &[String], done: &str) -> i32 {
+    let c = crate::core::host::run_local(argv, std::time::Duration::from_secs(120));
+    print!("{}", c.stdout);
+    if c.ok() {
+        println!("{done}");
+        0
+    } else {
+        eprint!("{}", c.stderr);
+        1
     }
 }
 
