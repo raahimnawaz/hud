@@ -236,12 +236,23 @@ fn snapshot_root() -> PathBuf {
     portable::state_dir().join("snapshots").join(stamp)
 }
 
+/// Whether a copy still matches its source. Drives keep coarse clocks
+/// (exFAT 10 ms, FAT32 2 s), so times within 2 s are the same time.
+fn unchanged(src_len: u64, src: std::time::SystemTime, dst_len: u64, dst: std::time::SystemTime) -> bool {
+    let apart = src.duration_since(dst).or_else(|_| dst.duration_since(src)).unwrap_or_default();
+    src_len == dst_len && apart <= std::time::Duration::from_secs(2)
+}
+
 /// Copy one file; when `skip_same`, a destination with the same size and
 /// modified time is left alone. Anything overwritten is snapshotted first.
 fn put(src: &Path, dest: &Path, mount: &Path, snaps: &Path, skip_same: bool, t: &mut Tally) -> Result<(), String> {
     let sm = fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
     if let Ok(dm) = fs::metadata(dest) {
-        if skip_same && dm.len() == sm.len() && dm.modified().ok() == sm.modified().ok() {
+        let same = match (sm.modified(), dm.modified()) {
+            (Ok(a), Ok(b)) => unchanged(sm.len(), a, dm.len(), b),
+            _ => false,
+        };
+        if skip_same && same {
             t.skipped += 1;
             return Ok(());
         }
@@ -260,4 +271,21 @@ fn put(src: &Path, dest: &Path, mount: &Path, snaps: &Path, skip_same: bool, t: 
     }
     t.copied += 1;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn coarse_drive_clocks_still_count_as_unchanged() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_nanos(1_797_112_451_148_020_358);
+        let exfat = SystemTime::UNIX_EPOCH + Duration::from_nanos(1_797_112_451_140_000_000);
+        let fat32 = t - Duration::from_millis(1_900);
+        assert!(unchanged(10, t, 10, exfat), "exFAT keeps 10 ms");
+        assert!(unchanged(10, t, 10, fat32), "FAT32 keeps 2 s");
+        assert!(!unchanged(10, t, 10, t - Duration::from_secs(3)));
+        assert!(!unchanged(10, t, 11, t), "a different size is a change");
+    }
 }
