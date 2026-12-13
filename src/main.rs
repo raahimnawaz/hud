@@ -93,6 +93,12 @@ fn main() {
         }
     }
 
+    // The file work behind drive rules, after the stick is known so its
+    // snapshots land on the stick.
+    if args.get(1).is_some_and(|a| a == "drive") {
+        std::process::exit(crate::core::drivecopy::main(&args[2..]));
+    }
+
     let mut cfg = Config::load();
 
     let words = headless::positionals(&args);
