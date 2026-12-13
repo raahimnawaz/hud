@@ -1,0 +1,9 @@
+# What hud offers for a drive, matched by its volume name (case ignored;
+# a trailing * matches a prefix). Your own ~/.config/hud/drives.yaml entries
+# replace these by `match`. Rules only offer: nothing runs on plug-in.
+- match: BACKUP
+  mirror: projects
+- match: RPI-RP2
+  newest: { ext: [uf2], from: projects, verb: Flash }
+# - match: PRINTER*
+#   newest: { ext: [gcode, bgcode], from: [~/cad/prints] }

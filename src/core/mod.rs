@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod config;
 pub mod drivecopy;
 pub mod drives;
+pub mod driverules;
 pub mod filetypes;
 pub mod host;
 pub mod manifest;
