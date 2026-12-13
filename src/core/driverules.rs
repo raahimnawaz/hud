@@ -115,7 +115,7 @@ const MAX_SEEN: usize = 20_000;
 
 /// Files under `root` with their modified time. Git-ignored files count:
 /// that is where builds put their .uf2 and .bin.
-fn files_under(root: &Path) -> Vec<(PathBuf, SystemTime)> {
+pub fn files_under(root: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut out = vec![];
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0;
@@ -141,7 +141,7 @@ fn files_under(root: &Path) -> Vec<(PathBuf, SystemTime)> {
 }
 
 /// A palette entry that runs `run` as a hud job named `job`.
-fn job_command(id: String, title: String, subtitle: String, job: &str, run: Vec<String>, tags: Vec<String>) -> Command {
+pub fn job_command(id: String, title: String, subtitle: String, job: &str, run: Vec<String>, tags: Vec<String>) -> Command {
     let name = session::session_name("drives", job);
     let argv = if runner::in_use() {
         runner::start_argv(&name, "drives", job, ".", &run)

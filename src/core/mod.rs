@@ -9,6 +9,7 @@ pub mod filetypes;
 pub mod host;
 pub mod manifest;
 pub mod platform;
+pub mod serial;
 pub mod session;
 pub mod runner;
 pub mod portable;

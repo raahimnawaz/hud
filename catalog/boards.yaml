@@ -1,0 +1,10 @@
+# USB ids → the board on a serial port. vid/pid in hex; no pid = any of the
+# vendor's. An exact pid wins over a vendor-only entry.
+- { vid: 2E8A, pid: "0003", name: RP2040 (bootloader), family: rp2040 }
+- { vid: 2E8A, name: RP2040, family: rp2040 }
+- { vid: 303A, pid: "1001", name: ESP32-S3, family: esp32s3 }
+- { vid: 303A, pid: "0002", name: ESP32-S3 (bootloader), family: esp32s3 }
+- { vid: 1A86, pid: "7523", name: CH340 adapter }
+- { vid: 10C4, pid: EA60, name: CP210x adapter }
+- { vid: "0403", name: FTDI adapter }
+- { vid: "2341", name: Arduino }
