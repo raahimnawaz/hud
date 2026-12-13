@@ -379,3 +379,64 @@ fn no_value_is_null_not_an_empty_string() {
     let v = json(h.path(), &["status", "--json"]);
     assert_eq!(project(&v, "rover")["branches"][0]["upstream"], Value::Null);
 }
+
+#[test]
+fn status_of_one_project_scans_only_it() {
+    let h = home();
+    let v = json(h.path(), &["status", "ROVER", "--json"]);
+    let ids: Vec<&str> = v["projects"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["rover"]);
+    let out = run(h.path(), &["status", "zzz", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no project matches"));
+}
+
+#[test]
+fn ahead_and_behind_are_null_without_an_upstream() {
+    let h = home();
+    let r = &json(h.path(), &["status", "wing", "--json"])["projects"][0]["repos"][0];
+    assert_eq!(r["upstream"], Value::Null, "{r}");
+    assert_eq!(r["ahead"], Value::Null, "0 would read as in step: {r}");
+    assert_eq!(r["behind"], Value::Null);
+    assert_eq!(r["last_fetch_at"], Value::Null, "never fetched: {r}");
+}
+
+#[test]
+fn a_tracking_branch_reports_its_upstream_counts_and_last_fetch() {
+    let h = home();
+    let wing = h.path().join("wing");
+    let remote = h.path().join("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&wing, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&wing, &["push", "-q", "-u", "origin", "main"]);
+    git(&wing, &["commit", "-q", "--allow-empty", "-m", "local only"]);
+    git(&wing, &["fetch", "-q"]);
+    let p = &json(h.path(), &["status", "wing", "--json"])["projects"][0];
+    let r = &p["repos"][0];
+    assert_eq!(r["upstream"], "origin/main", "{r}");
+    assert_eq!(r["ahead"], 1);
+    assert_eq!(r["behind"], 0);
+    assert!(r["last_fetch_age_s"].as_u64().unwrap() < 3600, "{r}");
+    assert_eq!(p["branches"][0]["upstream"], "origin/main", "the name, not the track status: {p}");
+    assert_eq!(p["branches"][0]["track"], "[ahead 1]");
+    assert_eq!(p["recent_commits"][0]["subject"], "local only", "{p}");
+    assert_eq!(p["recent_commits"][1]["subject"], "x");
+}
+
+#[test]
+fn times_come_as_iso_too() {
+    let h = home();
+    let iso = |v: &Value| {
+        let s = v.as_str().unwrap_or_else(|| panic!("not a string: {v}"));
+        chrono::DateTime::parse_from_rfc3339(s).unwrap_or_else(|e| panic!("{s}: {e}"))
+    };
+    let p = &json(h.path(), &["status", "rover", "--json"])["projects"][0];
+    let commit = iso(&p["repos"][0]["last_commit_at"]);
+    assert!((chrono::Local::now().fixed_offset() - commit).num_seconds().abs() < 3600, "{commit}");
+    iso(&p["branches"][0]["last_commit_at"]);
+    iso(&p["recent_commits"][0]["at"]);
+    let f = json(h.path(), &["files", "rover", "--json"]);
+    let file = &f["groups"][0]["files"][0];
+    assert_eq!(iso(&file["modified_at"]).timestamp(), file["modified"].as_i64().unwrap(), "{file}");
+}

@@ -26,8 +26,10 @@ usage: hud [OPTIONS]
        hud COMMAND [PROJECT] --json
 
 commands (print JSON once and exit, for scripts and agents):
-  hud status [dirty] --json     projects, branches, uncommitted files, checkouts;
-                                `dirty`: only projects with uncommitted files
+  hud status [dirty|PROJECT] --json
+                                projects, branches, uncommitted files, checkouts,
+                                recent commits, last fetch; `dirty`: only projects
+                                with uncommitted files; PROJECT: only that one
   hud files PROJECT --json      a project's files grouped by the tool that opens them
   hud bom PROJECT --json        the KiCad bill of materials
   hud apps [APP] --json         installed and running tools; naming one runs its probes

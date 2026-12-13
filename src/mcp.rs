@@ -18,7 +18,7 @@ use crate::core::audit::AuditLog;
 use crate::core::config::Config;
 use crate::core::portable;
 use crate::core::target::{run_action, RunError, Target};
-use crate::headless::{document, offered, redact_paths, with_header, Remote};
+use crate::headless::{document, offered, redact_paths, status_of, with_header, Remote};
 use crate::panels::projects::discover;
 
 /// Newest first. A client asking for one of these gets it back; any other
@@ -48,11 +48,14 @@ fn tools() -> Value {
     json!([
         tool(
             "list_projects",
-            "Every project hud knows: root, branch, uncommitted files (count, and up to 50 paths with their state), ahead/behind, other checkouts, branches and detected stack (ros2, compose, pcb, sim...).",
-            json!({ "type": "object", "properties": { "dirty_only": { "type": "boolean", "description": "Only projects with uncommitted files in the main repo or any other checkout" } } }),
+            "Every project hud knows, or one: root, branch, uncommitted files (count, and up to 50 paths with their state), upstream with ahead/behind (null when the branch tracks none), last fetch, the last 3 commit subjects, other checkouts, branches and detected stack (ros2, compose, pcb, sim...). Times come as seconds ago and as local ISO 8601. Ahead/behind are only as fresh as the last fetch; hud never fetches.",
+            json!({ "type": "object", "properties": {
+                "project": { "type": "string", "description": "Only this project: id or name, any case, or a unique prefix. Scans just it, so it is faster" },
+                "dirty_only": { "type": "boolean", "description": "Only projects with uncommitted files in the main repo or any other checkout" },
+            } }),
             false,
         ),
-        tool("project_files", "One project's files grouped by the program that opens them (KiCad, FreeCAD, Webots, Jupyter, code by language), newest first, with a count per group, size, modified time and age in seconds. Paths are relative to the project root.", project(true), false),
+        tool("project_files", "One project's files grouped by the program that opens them (KiCad, FreeCAD, Webots, Jupyter, code by language), newest first, with a count per group, size, modified time (Unix seconds and local ISO 8601) and age in seconds. Paths are relative to the project root.", project(true), false),
         tool("project_bom", "The bill of materials read from a project's KiCad schematic: value, footprint, quantity and references per line, and parts missing a footprint.", project(true), false),
         tool(
             "list_apps",
@@ -163,7 +166,16 @@ impl Server<'_> {
                     Some(Value::Bool(b)) => *b,
                     Some(other) => return Err(format!("dirty_only must be true or false, not {other}")),
                 };
-                document("status", dirty_only.then_some("dirty"), self.cfg)
+                match text("project")? {
+                    Some(p) => {
+                        let mut doc = with_header(status_of(self.cfg, &p)?);
+                        if dirty_only {
+                            doc["projects"].as_array_mut().unwrap().retain(|p| p["dirty"] != 0 || p["checkouts"].as_array().is_some_and(|c| c.iter().any(|c| c["dirty"] != 0)));
+                        }
+                        Ok(doc)
+                    }
+                    None => document("status", dirty_only.then_some("dirty"), self.cfg),
+                }
             }
             "project_files" => document("files", Some(&need("project")?), self.cfg),
             "project_bom" => document("bom", Some(&need("project")?), self.cfg),

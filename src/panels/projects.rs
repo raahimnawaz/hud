@@ -30,6 +30,12 @@ pub struct RepoState {
     pub behind: u32,
     pub dirty: u32,
     pub age: Option<u64>,
+    /// The branch it tracks, as `origin/main`; empty when it tracks none, and
+    /// then ahead and behind mean nothing.
+    pub upstream: String,
+    /// Seconds since the last `git fetch` here, from FETCH_HEAD's time;
+    /// None if it was never fetched or the repo is on another machine.
+    pub fetched: Option<u64>,
     pub error: String,
     pub is_repo: bool,
     /// The uncommitted files, as `git status` lists them.
@@ -56,6 +62,10 @@ impl RepoState {
 pub struct Branch {
     pub name: String,
     pub age: Option<u64>,
+    /// The branch it tracks, as `origin/main`; empty for none.
+    pub upstream: String,
+    /// How it stands against that branch: `[ahead 2]`, `[gone]`; empty when
+    /// in step or tracking none.
     pub track: String,
 }
 
@@ -123,6 +133,11 @@ pub fn parse_status_v2(out: &str) -> (String, u32, u32, u32) {
     (branch, ahead, behind, dirty)
 }
 
+/// The tracked branch from `git status --porcelain=v2 --branch`, or "".
+pub fn parse_upstream(out: &str) -> String {
+    out.lines().find_map(|l| l.strip_prefix("# branch.upstream ")).map(|u| u.trim().to_string()).unwrap_or_default()
+}
+
 /// The file lines of `git status --porcelain=v2`. Paths may hold spaces, so
 /// each kind of line is split into exactly its own number of fields.
 pub fn parse_changes(out: &str) -> Vec<Change> {
@@ -169,7 +184,8 @@ pub fn parse_branches(out: &str, now: u64) -> Vec<Branch> {
                 return None;
             }
             let age = p.next().and_then(|t| t.parse::<u64>().ok()).map(|t| now.saturating_sub(t));
-            Some(Branch { name, age, track: p.next().unwrap_or("").to_string() })
+            let upstream = p.next().unwrap_or("").to_string();
+            Some(Branch { name, age, upstream, track: p.next().unwrap_or("").to_string() })
         })
         .collect()
 }
@@ -198,11 +214,26 @@ fn inspect(path: &Path, target: &Target) -> RepoState {
     }
     (s.branch, s.ahead, s.behind, s.dirty) = parse_status_v2(&r.stdout);
     s.changes = parse_changes(&r.stdout);
+    s.upstream = parse_upstream(&r.stdout);
+    if target.host.is_local() {
+        s.fetched = fetched(path);
+    }
     let log = target.host.run(&git(path, &["log", "-1", "--format=%ct"]), Duration::from_secs(8));
     if let Ok(t) = log.stdout.trim().parse::<u64>() {
         s.age = Some(now().saturating_sub(t));
     }
     s
+}
+
+/// Seconds since FETCH_HEAD was written, which every fetch and pull does.
+fn fetched(path: &Path) -> Option<u64> {
+    let r = crate::core::host::run_local(&git(path, &["rev-parse", "--git-path", "FETCH_HEAD"]), Duration::from_secs(8));
+    let rel = r.stdout.trim();
+    if !r.ok() || rel.is_empty() {
+        return None;
+    }
+    let modified = std::fs::metadata(path.join(rel)).ok()?.modified().ok()?;
+    Some(SystemTime::now().duration_since(modified).map_or(0, |d| d.as_secs()))
 }
 
 fn commits(path: &Path, target: &Target) -> Vec<(String, Option<u64>)> {
@@ -219,7 +250,7 @@ fn commits(path: &Path, target: &Target) -> Vec<(String, Option<u64>)> {
 
 fn branches(path: &Path, target: &Target) -> Vec<Branch> {
     let r = target.host.run(
-        &git(path, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(committerdate:unix)%09%(upstream:track)", "refs/heads"]),
+        &git(path, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(committerdate:unix)%09%(upstream:short)%09%(upstream:track)", "refs/heads"]),
         Duration::from_secs(8),
     );
     if r.ok() { parse_branches(&r.stdout, now()) } else { vec![] }
@@ -308,7 +339,11 @@ pub fn discover(cfg: &Config) -> Vec<Project> {
 }
 
 pub fn scan(cfg: &Config, target: &Target) -> Vec<Project> {
-    let mut projects = discover(cfg);
+    scan_these(cfg, target, discover(cfg))
+}
+
+/// Fill in git state and files for the projects given, as `discover` made them.
+pub fn scan_these(cfg: &Config, target: &Target, mut projects: Vec<Project>) -> Vec<Project> {
     let paths: Vec<PathBuf> = projects.iter().flat_map(|p| p.repo_paths.iter().chain(p.checkouts.iter()).cloned()).collect();
     let states = par_map(&paths, |p| inspect(p, target));
     let roots: Vec<PathBuf> = projects.iter().map(|p| p.root.clone()).collect();
@@ -656,10 +691,14 @@ mod tests {
 
     #[test]
     fn branch_list() {
-        let b = parse_branches("main\t1000\t\naero\t900\t[ahead 2]\nold\tx\t[gone]\n", 1100);
-        assert_eq!(b.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["main", "aero", "old"]);
+        let b = parse_branches("main\t1000\torigin/main\t\naero\t900\torigin/aero\t[ahead 2]\nold\tx\torigin/old\t[gone]\nlocal\t800\t\t\n", 1100);
+        assert_eq!(b.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["main", "aero", "old", "local"]);
         assert_eq!(b[0].age, Some(100));
         assert_eq!(b[1].track, "[ahead 2]");
+        assert_eq!((b[0].upstream.as_str(), b[0].track.as_str()), ("origin/main", ""));
+        assert_eq!((b[3].upstream.as_str(), b[3].track.as_str()), ("", ""));
+        assert_eq!(parse_upstream("# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +1 -0\n"), "origin/main");
+        assert_eq!(parse_upstream("# branch.oid abc\n# branch.head main\n"), "");
         assert_eq!(b[2].age, None);
     }
 

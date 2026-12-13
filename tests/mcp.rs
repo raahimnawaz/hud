@@ -318,3 +318,21 @@ fn errors_are_not_cached_and_whole_floats_count_as_integers() {
     assert_eq!(s.tool("project_files", json!({ "project": "later" }))["project"]["id"], "later");
     assert_eq!(s.tool("audit_tail", json!({ "lines": 2.0 }))["entries"], json!([]));
 }
+
+#[test]
+fn list_projects_can_name_one_even_one_called_dirty() {
+    let h = home();
+    let other = h.path().join("dirty");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("a.txt"), "").unwrap();
+    git(&other, &["init", "-q"]);
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "x"]);
+    let mut s = Server::start(h.path(), &[]);
+    let ids = |v: &Value| v["projects"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&s.tool("list_projects", json!({ "project": "ROV" }))), ["rover"]);
+    assert_eq!(ids(&s.tool("list_projects", json!({ "project": "dirty" }))), ["dirty"], "a project name, not the filter");
+    assert_eq!(ids(&s.tool("list_projects", json!({ "project": "rover", "dirty_only": true }))), Vec::<String>::new());
+    std::fs::write(h.path().join("rover/new.txt"), "x").unwrap();
+    assert_eq!(ids(&s.tool("list_projects", json!({ "project": "rover", "dirty_only": true, "x": 1 }))), ["rover"]);
+}

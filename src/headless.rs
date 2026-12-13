@@ -18,7 +18,7 @@ use crate::core::target::Target;
 use crate::kicad::{build_bom, pick_root};
 use crate::panels::bytool::{scan_files, FileEntry};
 use crate::panels::machines;
-use crate::panels::projects::{discover, scan, Project, ProjectsPanel, RepoState};
+use crate::panels::projects::{discover, scan, scan_these, Project, ProjectsPanel, RepoState};
 use crate::panels::systems::{run_inspector, Status, SystemsPanel};
 
 pub const COMMANDS: [&str; 8] = ["status", "files", "bom", "apps", "machines", "sessions", "actions", "mcp"];
@@ -60,7 +60,7 @@ pub fn document(cmd: &str, name: Option<&str>, cfg: &Config) -> Result<Value, St
     let body = match (cmd, name) {
         ("status", None) => status(cfg, false),
         ("status", Some("dirty")) => status(cfg, true),
-        ("status", Some(other)) => return Err(format!("'{other}' is not a status filter; use: hud status [dirty] --json")),
+        ("status", Some(project)) => status_of(cfg, project)?,
         ("apps", n) => apps(cfg, n)?,
         ("machines", _) => machines(cfg),
         ("sessions", _) => sessions(cfg),
@@ -158,11 +158,18 @@ fn repo(r: &RepoState, root: Option<&Path>) -> Value {
         "path": path,
         "is_repo": r.is_repo,
         "branch": null_if_empty(&r.branch),
-        "ahead": r.ahead,
-        "behind": r.behind,
+        // With no upstream there is nothing to be ahead of or behind: null,
+        // never a 0 that reads as "in step".
+        "upstream": null_if_empty(&r.upstream),
+        "ahead": if r.upstream.is_empty() { Value::Null } else { r.ahead.into() },
+        "behind": if r.upstream.is_empty() { Value::Null } else { r.behind.into() },
         "dirty": r.dirty,
         "changes": r.changes.iter().take(CHANGES_LISTED).map(|c| json!({ "path": c.path, "state": c.state, "staged": c.staged })).collect::<Vec<_>>(),
         "last_commit_age_s": r.age,
+        "last_commit_at": at(r.age),
+        // A behind count is only as fresh as the last fetch.
+        "last_fetch_age_s": r.fetched,
+        "last_fetch_at": at(r.fetched),
         "error": null_if_empty(&r.error),
     })
 }
@@ -173,30 +180,50 @@ fn status(cfg: &Config, dirty_only: bool) -> Value {
     let projects: Vec<Value> = scan(cfg, &Target::local())
         .iter()
         .filter(|p| !dirty_only || p.dirty() > 0 || p.checkout_states.iter().any(|c| c.dirty > 0))
-        .map(|p| {
-            let state = if p.repos.iter().any(|r| !r.error.is_empty()) {
-                "error"
-            } else if p.dirty() > 0 {
-                "dirty"
-            } else {
-                "clean"
-            };
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "root": p.root.display().to_string(),
-                "configured": !p.derived,
-                "branch": p.branch_summary(),
-                "state": state,
-                "dirty": p.dirty(),
-                "tags": p.caps.tags(),
-                "repos": p.repos.iter().map(|r| repo(r, Some(&p.root))).collect::<Vec<_>>(),
-                "checkouts": p.checkout_states.iter().map(|r| repo(r, None)).collect::<Vec<_>>(),
-                "branches": p.branches.iter().map(|b| json!({ "name": b.name, "last_commit_age_s": b.age, "upstream": null_if_empty(&b.track) })).collect::<Vec<_>>(),
-            })
-        })
+        .map(project_status)
         .collect();
     json!({ "projects": projects })
+}
+
+/// One project's status, named like `files` names one; only it is scanned.
+pub fn status_of(cfg: &Config, query: &str) -> Result<Value, String> {
+    let mut projects = discover(cfg);
+    let names: Vec<(&str, &str)> = projects.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+    let i = find(&names, query, "project")?;
+    let one = scan_these(cfg, &Target::local(), vec![projects.swap_remove(i)]);
+    Ok(json!({ "projects": one.iter().map(project_status).collect::<Vec<_>>() }))
+}
+
+fn project_status(p: &Project) -> Value {
+    let state = if p.repos.iter().any(|r| !r.error.is_empty()) {
+        "error"
+    } else if p.dirty() > 0 {
+        "dirty"
+    } else {
+        "clean"
+    };
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "root": p.root.display().to_string(),
+        "configured": !p.derived,
+        "branch": p.branch_summary(),
+        "state": state,
+        "dirty": p.dirty(),
+        "tags": p.caps.tags(),
+        "repos": p.repos.iter().map(|r| repo(r, Some(&p.root))).collect::<Vec<_>>(),
+        "checkouts": p.checkout_states.iter().map(|r| repo(r, None)).collect::<Vec<_>>(),
+        "branches": p.branches.iter().map(|b| json!({ "name": b.name, "last_commit_age_s": b.age, "last_commit_at": at(b.age), "upstream": null_if_empty(&b.upstream), "track": null_if_empty(&b.track) })).collect::<Vec<_>>(),
+        "recent_commits": p.commits.iter().map(|(subject, age)| json!({ "subject": subject, "age_s": age, "at": at(*age) })).collect::<Vec<_>>(),
+    })
+}
+
+/// A moment given as seconds ago, as local time with its offset
+/// (2026-10-03T14:02:11-07:00): readable, and still exact.
+fn at(age: Option<u64>) -> Value {
+    let Some(age) = age else { return Value::Null };
+    let when = chrono::Local::now() - chrono::Duration::seconds(age.min(i64::MAX as u64) as i64);
+    Value::from(when.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
 }
 
 fn project_head(p: &Project) -> Value {
@@ -210,6 +237,7 @@ fn entry(f: &FileEntry, now: SystemTime) -> Value {
         "modified": f.modified.and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()),
         // Seconds ago, like `last_commit_age_s`; 0 for a clock running behind.
         "modified_age_s": f.modified.map(|m| now.duration_since(m).map_or(0, |d| d.as_secs())),
+        "modified_at": f.modified.map(|m| chrono::DateTime::<chrono::Local>::from(m).to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
     })
 }
 

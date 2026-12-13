@@ -145,6 +145,7 @@ Each command scans once, prints one JSON document and exits:
 ```bash
 hud status --json              # projects: branch, uncommitted files, checkouts
 hud status dirty --json        # only projects with uncommitted work
+hud status rover --json        # one project, and only it is scanned
 hud files rover --json         # rover's files by the tool that opens them
 hud bom motor --json           # the KiCad BOM
 hud apps docker --json         # one tool, with its probes
@@ -209,7 +210,7 @@ takes 5.5 ms locally and 23 ms to the reference workstation over Tailscale.
 ## Status
 
 ```bash
-./run test           # 188 tests, no KiCad or network required
+./run test           # 193 tests, no KiCad or network required
 ```
 
 **Portable mode** (macOS so far): `./run stick /Volumes/HUD`, then start the
