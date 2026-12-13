@@ -337,9 +337,7 @@ fn apps(cfg: &Config, name: Option<&str>) -> Result<Value, String> {
 }
 
 fn drive_panel(cfg: &Config) -> crate::panels::drives::DrivesPanel {
-    let mut d = crate::panels::drives::DrivesPanel::default();
-    d.poll(&discover(cfg), cfg, true);
-    d
+    crate::panels::drives::DrivesPanel::scan_now(&discover(cfg), cfg)
 }
 
 /// Drives and serial ports beside hud, what each drive's rule offers (an

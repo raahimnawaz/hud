@@ -234,7 +234,7 @@ takes 5.5 ms locally and 23 ms to the reference workstation over Tailscale.
 ## Status
 
 ```bash
-./run test           # 225 tests, no KiCad or network required
+./run test           # 233 tests, no KiCad or network required
 ```
 
 **Portable mode** (macOS so far): `./run stick /Volumes/HUD`, then start the

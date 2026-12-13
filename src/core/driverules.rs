@@ -194,14 +194,15 @@ pub fn offers(drives: &[Drive], rules: &[Rule], projects: &[(String, PathBuf)], 
                             let fname = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                             let age = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).map(|d| d.as_secs());
                             let title = format!("{} {fname} ({name}, {} ago) to {vol}", n.verb, format_age(age));
-                            let argv = vec![hud.clone(), "drive".into(), "copy".into(), path(&file), path(&d.mount)];
-                            cmds.push(Command {
-                                id: format!("drives.copy.{name}.{vol}"),
-                                title: title.clone(),
-                                subtitle: format!("{} → {}", path(&file), path(&d.mount)),
-                                action: Action::from_vec(title, argv, Danger::Caution),
-                                tags: tags(&["copy", &name]),
-                            });
+                            // A job: a slow card must never be cut off mid-file.
+                            cmds.push(job_command(
+                                format!("drives.copy.{name}.{vol}"),
+                                title,
+                                format!("{} → {}", path(&file), path(&d.mount)),
+                                &format!("copy-{name}-{vol}"),
+                                vec![hud.clone(), "drive".into(), "copy".into(), path(&file), path(&d.mount)],
+                                tags(&["copy", &name]),
+                            ));
                         }
                         Err(Pick::Tie(k)) => notes.push((vol.clone(), format!("{k} files tie for newest {dot_ext} in {name}"))),
                         Err(Pick::None) => {}
@@ -220,16 +221,18 @@ pub fn offers(drives: &[Drive], rules: &[Rule], projects: &[(String, PathBuf)], 
             ));
         }
         if erase_argv(platform, d).is_some() {
-            let title = format!("Erase {vol}");
-            let mut a = Action::from_vec(title.clone(), vec![hud.clone(), "drive".into(), "erase".into(), path(&d.mount)], Danger::Destructive);
-            a.phrase = Some(vol.clone());
-            cmds.push(Command {
-                id: format!("drives.erase.{vol}"),
-                title,
-                subtitle: format!("{} · {} · everything on it is lost · type {vol} to confirm", path(&d.mount), d.fs),
-                action: a,
-                tags: tags(&["erase", crate::agent::OWNER_ONLY]),
-            });
+            // A job too: erase may wait for a copy, then must run to the end.
+            let mut c = job_command(
+                format!("drives.erase.{vol}"),
+                format!("Erase {vol}"),
+                format!("{} · {} · everything on it is lost · type {vol} to confirm", path(&d.mount), d.fs),
+                &format!("erase-{vol}"),
+                vec![hud.clone(), "drive".into(), "erase".into(), path(&d.mount)],
+                tags(&["erase", crate::agent::OWNER_ONLY]),
+            );
+            c.action.danger = Danger::Destructive;
+            c.action.phrase = Some(vol.clone());
+            cmds.push(c);
         }
     }
     (cmds, notes)
@@ -319,7 +322,9 @@ mod tests {
         assert_eq!(flash.len(), 1);
         assert_eq!(flash[0].id, "drives.copy.blink.RPI-RP2");
         assert!(flash[0].title.starts_with("Flash blink.uf2 (blink, "), "{}", flash[0].title);
-        assert_eq!(flash[0].action.argv, ["/bin/hud", "drive", "copy", a.join("build/blink.uf2").to_str().unwrap(), "/Volumes/RPI-RP2"]);
+        let argv = flash[0].action.argv.join(" ");
+        assert!(argv.contains(&format!("/bin/hud drive copy {} /Volumes/RPI-RP2", a.join("build/blink.uf2").display())), "{argv}");
+        assert!(is_job(&flash[0].action.argv), "a copy runs as a job, never under the 20 s inline limit: {argv}");
         assert_eq!(flash[0].action.danger, Danger::Caution);
         assert!(notes.is_empty(), "a project with no match is not a note: {notes:?}");
     }
@@ -335,6 +340,10 @@ mod tests {
         assert!(argv.contains("/bin/hud drive mirror /p/rover /Volumes/BACKUP/rover"), "{argv}");
     }
 
+    fn is_job(argv: &[String]) -> bool {
+        argv.first().is_some_and(|a| a == "tmux") || argv.iter().any(|a| a == "__runner")
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn erase_is_owner_only_and_typed_by_name() {
@@ -343,6 +352,8 @@ mod tests {
         assert_eq!(e.action.danger, Danger::Destructive);
         assert_eq!(e.action.phrase.as_deref(), Some("BACKUP"));
         assert!(e.tags.iter().any(|t| t == crate::agent::OWNER_ONLY));
+        assert!(is_job(&e.action.argv), "erase runs as a job: {:?}", e.action.argv);
+        assert!(e.action.argv.join(" ").contains("/bin/hud drive erase /Volumes/BACKUP"));
         assert!(cmds.iter().any(|c| c.id == "drives.eject.BACKUP"), "eject needs no rule");
     }
 

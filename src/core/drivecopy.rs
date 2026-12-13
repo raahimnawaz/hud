@@ -50,7 +50,16 @@ pub fn main(args: &[String]) -> i32 {
 
 /// The drive mounted at `mount`, as hud lists drives now.
 fn mounted(mount: &Path) -> Option<crate::core::drives::Drive> {
+    let mount: PathBuf = mount.components().collect();
     crate::core::drives::list().into_iter().find(|d| d.mount == mount)
+}
+
+/// The listed drive `path` is on: the one whose mount is the longest
+/// prefix. None when no drive holds it, as for a folder left where a drive
+/// was mounted: writing there would fill the disk under it.
+fn drive_for(path: &Path) -> Option<crate::core::drives::Drive> {
+    let path: PathBuf = path.components().collect();
+    crate::core::drives::list().into_iter().filter(|d| path.starts_with(&d.mount)).max_by_key(|d| d.mount.components().count())
 }
 
 /// Wait for any copy to the drive, then eject it.
@@ -125,6 +134,8 @@ struct Tally {
 
 /// Where a copy to `mount` holds its lock; eject waits on the same file.
 pub fn drive_lock(mount: &Path) -> PathBuf {
+    // One key however the path is written: "/Volumes/X/" is "/Volumes/X".
+    let mount: PathBuf = mount.components().collect();
     let hash = Sha256::digest(mount.to_string_lossy().as_bytes());
     let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
     portable::state_dir().join("drive-locks").join(hex)
@@ -177,32 +188,27 @@ fn gone(dest: &Path) -> String {
 }
 
 fn copy(src: &Path, dest_dir: &Path) -> Result<Tally, String> {
-    if !dest_dir.is_dir() {
-        return Err(gone(dest_dir));
-    }
+    let drive = drive_for(dest_dir).filter(|_| dest_dir.is_dir()).ok_or_else(|| gone(dest_dir))?;
     let name = src.file_name().ok_or_else(|| format!("{} is not a file", src.display()))?;
-    let mount = mount_of(dest_dir);
-    let _lock = lock(&mount, &format!("waiting for another copy to {}", mount.display())).map_err(|e| e.to_string())?;
+    let _lock = lock(&drive.mount, &format!("waiting for another copy to {}", drive.name)).map_err(|e| e.to_string())?;
     let mut t = Tally::default();
-    let snaps = snapshot_root();
-    put(src, &dest_dir.join(name), &mount, &snaps, false, &mut t)?;
+    let snaps = snapshot_root().join(&drive.name);
+    put(src, &dest_dir.join(name), &drive.mount, &snaps, false, &mut t)?;
     println!("copied 1/1 (100%) {}", name.to_string_lossy());
     Ok(t)
 }
 
 fn mirror(src: &Path, dest: &Path) -> Result<Tally, String> {
     let parent = dest.parent().unwrap_or(dest);
-    if !parent.is_dir() {
-        return Err(gone(parent));
-    }
+    let drive = drive_for(parent).filter(|_| parent.is_dir()).ok_or_else(|| gone(parent))?;
     if !src.is_dir() {
         return Err(format!("{} is not a folder", src.display()));
     }
-    let mount = mount_of(parent);
-    let _lock = lock(&mount, &format!("waiting for another copy to {}", mount.display())).map_err(|e| e.to_string())?;
+    let mount = drive.mount.clone();
+    let _lock = lock(&mount, &format!("waiting for another copy to {}", drive.name)).map_err(|e| e.to_string())?;
     let mut files = vec![];
     walk(src, Path::new(""), &mut files);
-    let snaps = snapshot_root();
+    let snaps = snapshot_root().join(&drive.name);
     let mut t = Tally::default();
     let total = files.len().max(1);
     for (i, rel) in files.iter().enumerate() {
@@ -231,9 +237,11 @@ fn walk(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// A new folder per run: the time, then the process id, so two runs in
+/// one second never write into each other's snapshots.
 fn snapshot_root() -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    portable::state_dir().join("snapshots").join(stamp)
+    portable::state_dir().join("snapshots").join(format!("{stamp}-{}", std::process::id()))
 }
 
 /// Whether a copy still matches its source. Drives keep coarse clocks

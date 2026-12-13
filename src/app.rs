@@ -59,6 +59,7 @@ fn wait_for_turn(rx: &std::sync::mpsc::Receiver<()>, interval: Duration) -> bool
 
 pub enum Msg {
     Projects(Vec<Project>),
+    Drives(crate::panels::drives::Scan),
     Systems(Vec<SysApp>),
     /// `reply` is set when an agent asked: it hears the outcome.
     Done { action: Action, target: String, result: Result<Completed, String>, reply: Option<Sender<Value>> },
@@ -158,6 +159,8 @@ pub struct App {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     wake_projects: Sender<()>,
+    /// The latest project list, for the drive thread.
+    drive_projects: Sender<(Vec<crate::panels::drives::ProjectRef>, bool)>,
     wake_systems: Sender<()>,
     wake_sessions: Sender<()>,
     /// Hosts that answered the last machine probe.
@@ -173,6 +176,7 @@ pub struct App {
     launched: Vec<(String, String, Instant)>,
     pub jobs: crate::panels::jobs::JobsPanel,
     pub drives: crate::panels::drives::DrivesPanel,
+    drives_seen: bool,
     inspect_id: Arc<Mutex<Option<String>>>,
     pending: usize,
     /// Actions started and not yet reported back.
@@ -256,6 +260,8 @@ impl App {
 
         let inspect_id = Arc::new(Mutex::new(None));
         let (wake_projects, wake_systems) = Self::start_scanners(&cfg, tx.clone(), inspect_id.clone());
+        let (drive_projects, drive_rx) = channel();
+        crate::panels::drives::spawn(drive_rx, tx.clone(), Msg::Drives);
         let app_words = cfg.processes_apps_only.then(|| {
             // The words hud matches running apps by, from each app's detect.
             let systems = SystemsPanel::new(&cfg);
@@ -294,6 +300,7 @@ impl App {
             tx,
             rx,
             wake_projects,
+            drive_projects,
             wake_systems,
             wake_sessions,
             online_hosts: vec![],
@@ -303,10 +310,11 @@ impl App {
             launched: vec![],
             jobs: Default::default(),
             drives: Default::default(),
+            drives_seen: false,
             inspect_id,
             // Projects, systems and sessions; and the first machine probe
             // when there are hosts, so a job for one can start at once.
-            pending: 3 + usize::from(!cfg.hosts.is_empty()),
+            pending: 4 + usize::from(!cfg.hosts.is_empty()),
             running: 0,
             quit: false,
             started: Instant::now(),
@@ -475,13 +483,19 @@ impl App {
     // ----- ticking ----------------------------------------------------------
 
     pub fn tick(&mut self, dt: f32) {
-        self.drives.poll(&self.projects.projects, &self.cfg, false);
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Projects(p) => {
                     self.projects.absorb(p);
-                    self.drives.poll(&self.projects.projects, &self.cfg, true);
+                    let _ = self.drive_projects.send((crate::panels::drives::project_refs(&self.projects.projects, &self.cfg), false));
                     self.pending = self.pending.saturating_sub(1);
+                }
+                Msg::Drives(d) => {
+                    if !self.drives_seen {
+                        self.drives_seen = true;
+                        self.pending = self.pending.saturating_sub(1);
+                    }
+                    self.drives.absorb(d);
                 }
                 Msg::Systems(a) => {
                     self.systems.absorb(a);
@@ -1050,7 +1064,13 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('p') if ctrl => self.modal = Some(Modal::Palette { query: String::new(), sel: 0 }),
             KeyCode::Char(':') => self.modal = Some(Modal::Palette { query: String::new(), sel: 0 }),
-            KeyCode::Char('r') => self.refresh_all(),
+            KeyCode::Char('r') => {
+                // r also looks again for a rebuilt firmware (a walk of the projects).
+                if !self.projects.projects.is_empty() {
+                    let _ = self.drive_projects.send((crate::panels::drives::project_refs(&self.projects.projects, &self.cfg), true));
+                }
+                self.refresh_all()
+            }
             KeyCode::Char('u') => self.next_uncommitted(),
             KeyCode::Char('i') => {
                 self.systems.show_installed = !self.systems.show_installed;

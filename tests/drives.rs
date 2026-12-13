@@ -4,12 +4,29 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// hud sees `mounts` as the drives plugged in (HUD_TEST_DRIVES); every
+/// folder under HOME named in CAPITALS or "card" is listed as a drive.
+fn fixture(home: &Path) -> PathBuf {
+    let mut drives = vec![];
+    for e in std::fs::read_dir(home).unwrap().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if e.path().is_dir() && (n == "card" || (n.chars().all(|c| c.is_ascii_uppercase()) && n != "UNPLUGGED")) {
+            drives.push(format!(r#"{{"name":"{n}","mount":"{}","device":"","used":0,"total":1,"fs":"exfat","removable":true,"boot":false,"stick":false}}"#, e.path().display()));
+        }
+    }
+    let f = home.join("drives.json");
+    std::fs::write(&f, format!(r#"{{"drives":[{}],"ports":[]}}"#, drives.join(","))).unwrap();
+    f
+}
+
 fn run(home: &Path, args: &[&str]) -> Output {
+    let f = fixture(home);
     Command::new(env!("CARGO_BIN_EXE_hud"))
         .args(args)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", home)
+        .env("HUD_TEST_DRIVES", f)
         .output()
         .unwrap()
 }
@@ -114,8 +131,10 @@ fn eject_waits_for_a_running_copy() {
     std::fs::create_dir_all(&mount).unwrap();
     // A mirror holds the drive's lock while a slow source is read: here a
     // stand-in that holds it through `hud drive hold` for 600 ms.
+    let f = fixture(h.path());
     let mut holder = Command::new(env!("CARGO_BIN_EXE_hud"))
         .args(["drive", "hold", s(&mount), "600"])
+        .env("HUD_TEST_DRIVES", &f)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", h.path())
@@ -149,4 +168,53 @@ fn erase_refuses_the_boot_volume_from_the_command_line() {
     let out = run(h.path(), &["drive", "erase", "/"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("refusing"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_folder_left_where_a_drive_was_is_not_written_to() {
+    let h = tempfile::tempdir().unwrap();
+    let src = h.path().join("a.gcode");
+    std::fs::write(&src, "x").unwrap();
+    // A mount point that outlived its drive: the folder is there, no drive is.
+    let stale = h.path().join("UNPLUGGED");
+    std::fs::create_dir_all(&stale).unwrap();
+    let out = run(h.path(), &["drive", "copy", s(&src), s(&stale)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no longer mounted"));
+    assert!(!stale.join("a.gcode").exists(), "nothing may land on the disk under it");
+    let out = run(h.path(), &["drive", "mirror", s(h.path()), s(&stale.join("rover"))]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stale.join("rover").exists());
+}
+
+#[test]
+fn copies_to_one_drive_share_one_lock_however_the_path_is_written() {
+    let h = tempfile::tempdir().unwrap();
+    let mount = h.path().join("BACKUP");
+    std::fs::create_dir_all(mount.join("sub")).unwrap();
+    let a = h.path().join("a.txt");
+    std::fs::write(&a, "x").unwrap();
+    // A trailing slash and a folder inside the drive still copy, under the drive's own lock.
+    assert!(run(h.path(), &["drive", "copy", s(&a), &format!("{}/", s(&mount))]).status.success());
+    assert!(run(h.path(), &["drive", "copy", s(&a), s(&mount.join("sub"))]).status.success());
+    // Eject keys on the drive's mount as listed; `hold` takes that same lock.
+    assert!(run(h.path(), &["drive", "hold", s(&mount), "0"]).status.success());
+    let locks: Vec<_> = std::fs::read_dir(h.path().join(".local/state/hud/drive-locks")).unwrap().collect();
+    assert_eq!(locks.len(), 1, "copy and eject must share one lock: {locks:?}");
+}
+
+#[test]
+fn two_copies_in_one_second_keep_both_snapshots() {
+    let h = tempfile::tempdir().unwrap();
+    let (src, dest) = (h.path().join("src"), h.path().join("card"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("a.gcode"), "original").unwrap();
+    std::fs::write(src.join("a.gcode"), "first").unwrap();
+    ok(h.path(), &["drive", "copy", s(&src.join("a.gcode")), s(&dest)]);
+    std::fs::write(src.join("a.gcode"), "second").unwrap();
+    ok(h.path(), &["drive", "copy", s(&src.join("a.gcode")), s(&dest)]);
+    let mut kept: Vec<String> = snapshots(h.path()).iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    kept.sort();
+    assert_eq!(kept, ["first", "original"], "the original must survive a second copy");
 }
