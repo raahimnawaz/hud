@@ -124,14 +124,13 @@ its volume name; these ship as defaults:
   newest: { ext: [uf2], from: projects, verb: Flash }
 ```
 
-Rules only offer; nothing runs on plug-in. Mirror never deletes on the drive,
-and any file a copy would overwrite is first saved under `snapshots/` in hud's
-data folder. Copy and eject are `CAUTION`, and eject waits for a copy to that
-drive to finish. Erase is `DESTRUCTIVE`: you type the drive's name, it keeps
-the drive's format and name, it is refused for the boot disk and the stick,
-and no agent can list or ask for it. An ESP32-S3 flashes through `esptool` as
-a job; a project can name its image with `flash_image:` in projects.yaml.
-Eject is macOS and Linux, erase macOS only.
+Rules only offer; nothing runs on plug-in. Mirror never deletes, and any file
+a copy would overwrite is first saved under `snapshots/` in hud's data folder.
+Copy and eject are `CAUTION`; eject waits for a running copy. Erase keeps the
+drive's format and name, is refused for internal disks and the stick, and no
+agent can list or ask for it. An ESP32-S3 flashes through `esptool` as a job
+(`flash_image:` in projects.yaml names the image). Eject works on macOS and
+Linux, erase on macOS.
 
 ### Tools and probes
 
@@ -218,6 +217,7 @@ always named:
 | `CAUTION` | quit, sleep, compose up | `y` |
 | `DESTRUCTIVE` | force-kill, compose down, shut down | type `CONFIRM` |
 | `DESTRUCTIVE`, remote | shut down another host | type the host alias |
+| `DESTRUCTIVE`, drive | erase a drive | type the drive's name |
 
 Typing is used because terminals report key presses, never releases, so a
 hold-to-confirm would depend on key repeat. Quit never escalates to force-kill
@@ -238,22 +238,22 @@ takes 5.5 ms locally and 23 ms to the reference workstation over Tailscale.
 ```
 
 **Portable mode** (macOS so far): `./run stick /Volumes/HUD`, then start the
-stick's `hud.command`. What is verified, end to end against an empty `HOME`:
+stick's `hud.command`. Verified end to end against an empty `HOME`:
 
 - **Nothing is written to the host.** Config, state, logs, shell history and
-  SSH sockets all live in `hud-data/` on the stick.
+  SSH sockets live in `hud-data/` on the stick.
 - **Observe mode.** On a machine the stick hasn't been unlocked on, hud shows
-  everything and runs nothing, not even other tools' probes, until you type the
-  machine's name.
+  everything and runs nothing, not even probes, until you type the machine's
+  name.
 - **The audit log.** One fsynced JSON line per action: time, machine, target,
-  the exact argv, danger and outcome.
-- **The tamper check.** A stick with one changed byte refuses to start (a
-  hash manifest; a signature is still to do).
+  argv, danger and outcome.
+- **The tamper check.** A stick with one changed byte refuses to start (a hash
+  manifest; signing is still to do).
 
-**Not built or not verified yet:** the Linux and Windows backends (written, not
-run on real machines); jobs on the reference workstation; GPU telemetry; the
-Docker socket; Gerber export; Nix environments and the sidecar VM; drives and
-boards; the rest of portable mode (signing, rollback, other OSes).
+Drives were checked on real ExFAT volumes (mirror, eject during a copy,
+erase). **Not verified yet:** the Linux and Windows backends on real machines,
+flashing a real board, GPU telemetry, the Docker socket, Gerber export, Nix
+environments and the sidecar VM, and the rest of portable mode.
 
 ---
 
@@ -273,11 +273,10 @@ STICK/
 └── manifest.sig                     signed file hashes, checked at launch
 ```
 
-Three kinds of machine appear as targets: the **host** you plugged into, a
-**sidecar VM** from the stick (for builds, flashing, CAN and anything risky),
-and **your own workstation** over SSH. hud composes existing tools rather than
-rebuilding them: **Nix** pins each project's toolchain, **SSH** reaches
-everything that isn't the host, and **tmux** keeps jobs alive.
+Targets are the **host** you plugged into, a **sidecar VM** from the stick
+(builds, flashing, CAN, anything risky) and **your workstation** over SSH. hud
+composes existing tools rather than rebuilding them: Nix pins toolchains, SSH
+reaches other machines, tmux keeps jobs alive.
 
 ## Next steps
 
@@ -285,55 +284,43 @@ Done: 1 files by tool, 2 JSON commands, 3 MCP server, 4 agent actions with
 approval ([design](docs/superpowers/specs/2026-12-11-agent-access-design.md)),
 5 demo GIF, 6 SSH against a live host, 7 persistent sessions, 8 background
 jobs and notifications, 9 drives and boards
-([design](docs/superpowers/specs/2026-12-13-drives-and-boards-design.md);
-board flashing still to be tried on a real board). What needs only software comes before what needs
-hardware, a second machine or money.
+([design](docs/superpowers/specs/2026-12-13-drives-and-boards-design.md)).
+Software-only work comes before what needs hardware, a second machine or
+money.
 
 **7. Environments and layouts.** A project with `flake.nix` gets **Enter
-environment** (`nix develop` on the sidecar or workstation), and Engage builds
+environment** (`nix develop` on the sidecar or workstation), and Engage opens
 a tmux window split into editor, build, serial monitor and logs. Waits on Nix.
 
-**10. Portable mode, finished.** On machines that matter an unknown USB drive
-is the threat, so hud must be something IT can approve: signed binaries and a
-signed manifest, Windows and Linux bundles, no secrets at rest (SSH on a
-hardware key), every changed file snapshotted and revertible with one key, a
-cold start under 2 s, and eject that waits on jobs. Where USB is blocked it
-runs from a network share or only carries the SSH route home. Done when a clean
-Windows and macOS VM run an action and a reverted change, both logged, and
-nothing is left behind.
+**10. Portable mode, finished.** Something IT can approve: signed binaries and
+manifest, Windows and Linux bundles, no secrets at rest (SSH on a hardware
+key), every changed file revertible with one key, cold start under 2 s. Where
+USB is blocked, it runs from a network share or carries only the SSH route
+home. Done when clean Windows and macOS VMs each run an action and revert a
+change, both logged, with nothing left behind.
 
 **11. Verify Linux and Windows** on real machines: power, processes, app
 detection.
 
-**12. The sidecar VM.** A NixOS image built in CI (about 300 MB), started per
-session from a clean snapshot with Virtualization.framework, QEMU+KVM or
-QEMU+WHPX, seeing host files only through a shared folder. It gives every host
-the same Linux tools, SocketCAN included, without a reboot. hud itself stays on
-the host, because the host's processes and files are what it is for.
+**12. The sidecar VM.** A NixOS image built in CI (~300 MB), started per
+session from a clean snapshot (Virtualization.framework, QEMU+KVM, QEMU+WHPX),
+seeing host files only through a shared folder: the same Linux tools on every
+host, SocketCAN included. hud itself stays on the host.
 
-**13. Remote GPU telemetry.** `nvidia-smi` over the shared SSH connection, to
-watch VRAM when a sim starts.
-
-**14. Gerber export and preflight** through `kicad-cli`, checked against the
-parsed board.
-
-**15. Docker via the socket**, streaming instead of polling.
-
-**16. Project creation** from inside the console.
-
-**17. Debug probes** (ST-Link, J-Link, CMSIS-DAP) through `probe-rs`: chip
-info `SAFE`, reading flash `CAUTION`, erase and flash `DESTRUCTIVE` with the
-chip typed.
-
-**18. Firmware analysis** of `.bin`/`.elf`/`.uf2`/`.hex` with binwalk v3,
-extracting only into hud's own folder.
-
-**19. Host posture checks** in Rust: writable service files, `docker.sock`
-permissions, programs listening on all interfaces.
-
-**20. Secret scanning** of your repos with gitleaks or trufflehog
-(`--no-verification`, so nothing is sent anywhere), showing only the first and
-last few characters of each find.
+**Later:**
+- **13.** Remote GPU telemetry: `nvidia-smi` over the shared SSH connection.
+- **14.** Gerber export and preflight through `kicad-cli`, checked against the
+  parsed board.
+- **15.** Docker through the socket, streaming instead of polling.
+- **16.** Creating projects from the console.
+- **17.** Debug probes through `probe-rs`: chip info `SAFE`, reading flash
+  `CAUTION`, erase and flash `DESTRUCTIVE` with the chip typed.
+- **18.** Firmware analysis (`.bin`/`.elf`/`.uf2`/`.hex`) with binwalk,
+  extracting only into hud's own folder.
+- **19.** Host posture checks: writable service files, `docker.sock`
+  permissions, programs listening on all interfaces.
+- **20.** Secret scanning with gitleaks or trufflehog, offline, showing only
+  the ends of each find.
 
 ## Keys
 
