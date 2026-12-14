@@ -102,8 +102,8 @@ impl Config {
         let mut cfg = Config::default();
         let dir = config_dir();
 
-        if let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) {
-            if let Ok(doc) = text.parse::<toml::Table>() {
+        if let Ok(text) = std::fs::read_to_string(dir.join("config.toml"))
+            && let Ok(doc) = text.parse::<toml::Table>() {
                 if let Some(g) = doc.get("general").and_then(|v| v.as_table()) {
                     if let Some(v) = g.get("name").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
                         cfg.display_name = Some(v.trim().to_string());
@@ -155,7 +155,6 @@ impl Config {
                     }
                 }
             }
-        }
 
         for (name, text) in CATALOGS {
             if cfg.catalogs.iter().any(|c| c == "*" || c == name) {

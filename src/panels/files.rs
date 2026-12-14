@@ -11,7 +11,6 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
-use sysinfo::Disks;
 
 use crate::core::portable::home;
 use crate::panels::vitals::{human_bytes, meter};
@@ -75,15 +74,6 @@ pub struct Entry {
     pub hidden: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct Disk {
-    pub name: String,
-    pub mount: PathBuf,
-    pub used: u64,
-    pub total: u64,
-    pub removable: bool,
-}
-
 pub struct FilesView {
     pub root: PathBuf,
     pub cwd: PathBuf,
@@ -93,7 +83,7 @@ pub struct FilesView {
     pub error: String,
     cols: usize,
     scroll: usize,
-    pub disks: Vec<Disk>,
+    pub disks: Vec<crate::core::drives::Drive>,
     disks_at: Option<Instant>,
 }
 
@@ -123,30 +113,6 @@ pub fn read_entries(dir: &Path, show_hidden: bool) -> Result<Vec<Entry>, String>
 
 /// Disks worth showing: the boot volume and anything mounted under /Volumes
 /// or /media (sticks included), not the system's own APFS sub-volumes.
-pub fn list_disks() -> Vec<Disk> {
-    let Ok(disks) = Disks::new_with_refreshed_list() else { return vec![] };
-    let mut out: Vec<Disk> = disks
-        .iter()
-        .filter(|d| {
-            let m = d.mount_point().to_string_lossy();
-            d.total_space() > 0 && (m == "/" || m.starts_with("/Volumes/") || m.starts_with("/media/") || m.starts_with("/run/media/") || m.starts_with("/mnt/") || cfg!(windows))
-        })
-        .map(|d| Disk {
-            name: {
-                let n = d.name().to_string_lossy().into_owned();
-                if n.is_empty() { d.mount_point().display().to_string() } else { n }
-            },
-            mount: d.mount_point().to_path_buf(),
-            used: d.total_space().saturating_sub(d.available_space()),
-            total: d.total_space(),
-            removable: d.is_removable(),
-        })
-        .collect();
-    out.sort_by_key(|d| (d.mount != Path::new("/"), d.mount.clone()));
-    out.dedup_by(|a, b| a.mount == b.mount);
-    out
-}
-
 pub fn tilde(p: &Path) -> String {
     let h = home();
     match p.strip_prefix(&h) {
@@ -242,8 +208,8 @@ impl FilesView {
     }
 
     fn refresh_disks(&mut self) {
-        if self.disks_at.map_or(true, |t| t.elapsed() > Duration::from_secs(10)) {
-            self.disks = list_disks();
+        if self.disks_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.disks = crate::core::drives::mounts();
             self.disks_at = Some(Instant::now());
         }
     }

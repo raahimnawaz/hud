@@ -98,11 +98,10 @@ fn percent(l: &str) -> Option<u8> {
         while j > 0 && (b[j - 1].is_ascii_digit() || b[j - 1] == b'.') {
             j -= 1;
         }
-        if let Ok(v) = l[j..end].parse::<f64>() {
-            if (0.0..=100.0).contains(&v) {
+        if let Ok(v) = l[j..end].parse::<f64>()
+            && (0.0..=100.0).contains(&v) {
                 found = Some(v as u8);
             }
-        }
     }
     found
 }
@@ -120,11 +119,10 @@ fn fraction(l: &str) -> Option<u8> {
         }
         // A date or a path ("2026/12/12", "src/1/2") is not progress.
         let wrapped = (a > 0 && b[a - 1] == b'/') || (z < b.len() && b[z] == b'/');
-        if let (Ok(n), Ok(m)) = (l[a..i].parse::<u64>(), l[i + 1..z].parse::<u64>()) {
-            if !wrapped && m > 0 && n <= m {
+        if let (Ok(n), Ok(m)) = (l[a..i].parse::<u64>(), l[i + 1..z].parse::<u64>())
+            && !wrapped && m > 0 && n <= m {
                 found = Some((n * 100 / m) as u8);
             }
-        }
     }
     found
 }
@@ -293,11 +291,10 @@ pub fn attach_argv(name: &str, here: bool) -> Vec<String> {
         v.extend(["env", "-u", "TMUX"].map(String::from));
     }
     v.push("tmux".into());
-    if here {
-        if let Some(sock) = local_socket() {
+    if here
+        && let Some(sock) = local_socket() {
             v.extend(["-S".into(), sock]);
         }
-    }
     v.extend(["attach-session".into(), "-t".into(), format!("={name}")]);
     v
 }

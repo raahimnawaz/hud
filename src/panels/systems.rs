@@ -320,7 +320,7 @@ impl SystemsPanel {
 
     /// Install and running state for every app, without running any probe.
     pub fn refresh(&mut self) {
-        if self.checked.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+        if self.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.install_cache = self.apps.iter().map(|a| a.installed_path()).collect();
             self.checked = Some(Instant::now());
         }
@@ -450,11 +450,10 @@ impl SystemsPanel {
     pub fn commands(&self) -> Vec<Command> {
         let mut out = vec![];
         for a in self.apps.iter().filter(|a| a.status != Status::Absent) {
-            if a.status != Status::Running {
-                if let Some(action) = a.launch_action() {
+            if a.status != Status::Running
+                && let Some(action) = a.launch_action() {
                     out.push(Command { id: format!("systems.open.{}", a.id), title: format!("Launch {}", a.name), subtitle: "not running".into(), action, tags: vec!["app".into(), "launch".into(), a.id.clone(), crate::agent::AGENT_SAFE.into()] });
                 }
-            }
             if let (Status::Running, Some(p)) = (&a.status, &a.proc) {
                 out.push(Command {
                     id: format!("systems.quit.{}", a.id),

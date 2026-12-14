@@ -21,6 +21,9 @@ use crate::ui::theme::Theme;
 
 const EVERY: Duration = Duration::from_secs(3);
 
+/// Commands to offer, and notes on what couldn't be offered.
+pub type Offers = (Vec<Command>, Vec<(String, String)>);
+
 /// A project as drive rules see it: id, root, its own ESP32 image.
 pub type ProjectRef = (String, PathBuf, Option<PathBuf>);
 
@@ -29,7 +32,7 @@ pub type ProjectRef = (String, PathBuf, Option<PathBuf>);
 pub struct Scan {
     pub drives: Vec<Drive>,
     pub ports: Vec<Port>,
-    pub offers: Option<(Vec<Command>, Vec<(String, String)>)>,
+    pub offers: Option<Offers>,
 }
 
 /// Works out offers only when the drives, ports or projects change: that
@@ -41,7 +44,7 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    pub fn offers_if_changed(&mut self, drives: &[Drive], ports: &[Port], projects: &[ProjectRef], exe: &std::path::Path) -> Option<(Vec<Command>, Vec<(String, String)>)> {
+    pub fn offers_if_changed(&mut self, drives: &[Drive], ports: &[Port], projects: &[ProjectRef], exe: &std::path::Path) -> Option<Offers> {
         let key = format!(
             "{:?}|{:?}|{:?}",
             drives.iter().map(|d| (&d.mount, &d.name)).collect::<Vec<_>>(),

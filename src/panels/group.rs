@@ -38,13 +38,11 @@ pub fn origin_url(git_dir: &Path) -> Option<String> {
             in_origin = t.replace(' ', "") == "[remote\"origin\"]";
             continue;
         }
-        if in_origin {
-            if let Some(v) = t.strip_prefix("url") {
-                if let Some(v) = v.trim_start().strip_prefix('=') {
+        if in_origin
+            && let Some(v) = t.strip_prefix("url")
+                && let Some(v) = v.trim_start().strip_prefix('=') {
                     return Some(normalise_url(v.trim()));
                 }
-            }
-        }
     }
     None
 }
@@ -55,16 +53,14 @@ pub fn normalise_url(url: &str) -> String {
     if let Some(i) = u.find("://") {
         u = u[i + 3..].to_string();
     }
-    if let Some(at) = u.find('@') {
-        if !u[..at].contains('/') {
+    if let Some(at) = u.find('@')
+        && !u[..at].contains('/') {
             u = u[at + 1..].to_string();
         }
-    }
-    if let Some(colon) = u.find(':') {
-        if !u[..colon].contains('/') {
+    if let Some(colon) = u.find(':')
+        && !u[..colon].contains('/') {
             u.replace_range(colon..colon + 1, "/");
         }
-    }
     let u = u.trim_end_matches('/');
     u.strip_suffix(".git").unwrap_or(u).to_string()
 }

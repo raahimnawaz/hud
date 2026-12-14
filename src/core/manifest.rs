@@ -73,11 +73,10 @@ pub fn verify(root: &Path, only: Option<&str>) -> Option<String> {
         Some(p) => files.iter().filter(|(k, _)| k.starts_with(&format!("bin/{p}/"))).collect(),
         None => files.iter().collect(),
     };
-    if let Some(p) = only {
-        if selected.is_empty() {
+    if let Some(p) = only
+        && selected.is_empty() {
             return Some(format!("no files for {p} in {NAME}"));
         }
-    }
     for (relpath, expected) in selected {
         let path = root.join(relpath);
         if !path.is_file() {

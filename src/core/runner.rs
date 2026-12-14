@@ -279,8 +279,8 @@ fn stop(dir: Option<PathBuf>) -> i32 {
         return 2;
     };
     #[cfg(unix)]
-    if running(&dir) {
-        if let Some(pgid) = read(&dir, "pid").and_then(|p| p.parse::<i32>().ok()).filter(|p| *p > 1) {
+    if running(&dir)
+        && let Some(pgid) = read(&dir, "pid").and_then(|p| p.parse::<i32>().ok()).filter(|p| *p > 1) {
             // SAFETY: getpgid only reads; the watcher leads its own group
             // (setsid), so a pid that is not a group leader is not ours.
             if unsafe { libc::getpgid(pgid) } == pgid {
@@ -295,7 +295,6 @@ fn stop(dir: Option<PathBuf>) -> i32 {
                 }
             }
         }
-    }
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => 0,
         Err(e) => {

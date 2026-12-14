@@ -37,16 +37,14 @@ static OBSERVING: AtomicBool = AtomicBool::new(false);
 /// Where the stick is, or None when hud runs normally: `--portable PATH`,
 /// then `HUD_PORTABLE_ROOT`, then the folders above the running program.
 pub fn find_root(args: &[String]) -> Option<PathBuf> {
-    if let Some(i) = args.iter().position(|a| a == "--portable") {
-        if let Some(p) = args.get(i + 1) {
+    if let Some(i) = args.iter().position(|a| a == "--portable")
+        && let Some(p) = args.get(i + 1) {
             return Some(absolute(Path::new(p)));
         }
-    }
-    if let Ok(env) = std::env::var("HUD_PORTABLE_ROOT") {
-        if !env.is_empty() {
+    if let Ok(env) = std::env::var("HUD_PORTABLE_ROOT")
+        && !env.is_empty() {
             return Some(absolute(Path::new(&env)));
         }
-    }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     exe.ancestors().skip(1).find(|p| p.join(MARKER).is_file()).map(Path::to_path_buf)
 }
@@ -161,14 +159,13 @@ pub fn machine_id() -> String {
                 break;
             }
         }
-    } else if cfg!(target_os = "windows") {
-        if let Ok(out) = std::process::Command::new("reg")
+    } else if cfg!(target_os = "windows")
+        && let Ok(out) = std::process::Command::new("reg")
             .args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"])
             .output()
         {
             raw = String::from_utf8_lossy(&out.stdout).split_whitespace().last().unwrap_or("").to_string();
         }
-    }
     if raw.is_empty() {
         raw = full_hostname();
     }

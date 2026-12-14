@@ -130,11 +130,10 @@ pub fn files_under(root: &Path) -> Vec<(PathBuf, SystemTime)> {
                 if !SKIP.iter().any(|s| e.file_name() == *s) {
                     stack.push(e.path());
                 }
-            } else if ft.is_file() {
-                if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+            } else if ft.is_file()
+                && let Ok(t) = e.metadata().and_then(|m| m.modified()) {
                     out.push((e.path(), t));
                 }
-            }
         }
     }
     out

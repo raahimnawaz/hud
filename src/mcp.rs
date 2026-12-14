@@ -351,11 +351,10 @@ pub fn serve(cfg: &Config) -> i32 {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        if let Some(r) = reply(&mut server, &line) {
-            if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
+        if let Some(r) = reply(&mut server, &line)
+            && writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
                 break;
             }
-        }
     }
     0
 }

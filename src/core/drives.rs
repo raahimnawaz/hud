@@ -41,22 +41,34 @@ pub fn list() -> Vec<Drive> {
     if let Some((d, _)) = fixture() {
         return d;
     }
-    let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else { return vec![] };
     let stick = crate::core::portable::active().map(|s| crate::core::drivecopy::mount_of(&s.root));
+    let mut out: Vec<Drive> = mounts().into_iter().filter(|d| !d.boot).collect();
+    mark_stick(&mut out, stick.as_deref());
+    out
+}
+
+/// The boot volume and every drive mounted where removable drives go.
+pub fn mounts() -> Vec<Drive> {
+    let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else { return vec![] };
     let mut out: Vec<Drive> = disks
         .iter()
         .filter(|d| {
             let m = d.mount_point().to_string_lossy();
-            d.total_space() > 0 && m != "/" && (m.starts_with("/Volumes/") || m.starts_with("/media/") || m.starts_with("/run/media/") || m.starts_with("/mnt/") || cfg!(windows))
+            d.total_space() > 0 && (m == "/" || ["/Volumes/", "/media/", "/run/media/", "/mnt/"].iter().any(|p| m.starts_with(p)) || cfg!(windows))
         })
         .map(|d| {
             let mount = d.mount_point().to_path_buf();
-            let name = mount.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| mount.display().to_string());
+            let label = d.name().to_string_lossy().into_owned();
+            let name = match mount.file_name() {
+                Some(n) => n.to_string_lossy().into_owned(),
+                None if !label.is_empty() => label.clone(),
+                None => mount.display().to_string(),
+            };
             Drive {
                 name,
                 stick: false,
                 boot: mount.as_os_str() == "/",
-                device: device_of(&mount, &d.name().to_string_lossy()),
+                device: device_of(&mount, &label),
                 used: d.total_space().saturating_sub(d.available_space()),
                 total: d.total_space(),
                 fs: d.file_system().to_string_lossy().to_lowercase(),
@@ -65,9 +77,8 @@ pub fn list() -> Vec<Drive> {
             }
         })
         .collect();
-    out.sort_by(|a, b| a.mount.cmp(&b.mount));
+    out.sort_by_key(|d| (!d.boot, d.mount.clone()));
     out.dedup_by(|a, b| a.mount == b.mount);
-    mark_stick(&mut out, stick.as_deref());
     out
 }
 

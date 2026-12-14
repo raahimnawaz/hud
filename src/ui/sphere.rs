@@ -157,7 +157,7 @@ impl Sphere {
             return;
         }
         let (w, h) = (area.width as usize, area.height as usize);
-        let rebuild = self.canvas.as_ref().map_or(true, |c| c.cw != w || c.ch != h);
+        let rebuild = self.canvas.as_ref().is_none_or(|c| c.cw != w || c.ch != h);
         if rebuild {
             self.canvas = Some(Canvas::new(w, h));
         }

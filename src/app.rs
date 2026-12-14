@@ -359,11 +359,10 @@ impl App {
         let failed = s.exit != Some(0);
         let where_ = if s.target == "local" { String::new() } else { format!(" on {}", s.target) };
         self.notify(format!("{} · {} {how}{where_}", s.job, s.project), failed);
-        if self.cfg.jobs_notify {
-            if let Some(argv) = crate::core::platform::Platform::local().notify(&format!("{} · {} {how}", s.job, s.project), &if s.target == "local" { "this machine".into() } else { s.target.clone() }) {
+        if self.cfg.jobs_notify
+            && let Some(argv) = crate::core::platform::Platform::local().notify(&format!("{} · {} {how}", s.job, s.project), &if s.target == "local" { "this machine".into() } else { s.target.clone() }) {
                 Host::Local.spawn(&argv);
             }
-        }
     }
 
     /// Tell the sessions scanner what to reach, and wake it when that changes
@@ -663,11 +662,10 @@ impl App {
     /// lapses a request the owner left unanswered.
     fn serve_agents(&mut self) {
         let limit = Duration::from_secs(self.cfg.agent_timeout);
-        if matches!(&self.modal, Some(Modal::Confirm { agent: Some(w), .. }) if w.since.elapsed() >= limit) {
-            if let Some(Modal::Confirm { action, agent: Some(w), .. }) = self.modal.take() {
+        if matches!(&self.modal, Some(Modal::Confirm { agent: Some(w), .. }) if w.since.elapsed() >= limit)
+            && let Some(Modal::Confirm { action, agent: Some(w), .. }) = self.modal.take() {
                 self.lapse(&action, w.reply);
             }
-        }
         // Requests that aged out while queued lapse unseen.
         while self.agent_queue.front().is_some_and(|r| r.at.elapsed() >= limit) {
             let r = self.agent_queue.pop_front().unwrap();
@@ -1453,11 +1451,10 @@ impl App {
             };
             lines.push(Line::from(vec![Span::styled(format!(" {dot} "), st), Span::raw(format!("{name:<16}")), Span::styled(format!(" {note}"), dim)]));
         }
-        if self.machines.len() > 3 {
-            if let Some(last) = lines.last_mut() {
+        if self.machines.len() > 3
+            && let Some(last) = lines.last_mut() {
                 last.push_span(Span::styled(format!(" +{}", self.machines.len() - 3), dim));
             }
-        }
         Paragraph::new(lines).render(net, f.buffer_mut());
         let digits = segment_clock(&chrono::Local::now().format("%H:%M:%S").to_string());
         Paragraph::new(digits.iter().map(|r| Line::raw(r.clone())).collect::<Vec<_>>())

@@ -147,7 +147,7 @@ fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 fn last_line(s: &str) -> Option<String> {
-    s.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(String::from)
+    s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(String::from)
 }
 
 /// ssh wants its directory to exist for known_hosts and control sockets.
