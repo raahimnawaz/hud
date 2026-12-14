@@ -453,9 +453,6 @@ fn command(c: &Command, roots: &[&Path]) -> Value {
     })
 }
 
-/// The actions hud offers, as the palette lists them. With a project, only
-/// that project's own. No argv: it names install paths and system binaries
-/// outside the project roots, and an agent acts by id.
 /// Which configured hosts to probe over SSH for their power actions.
 pub enum Remote<'a> {
     All,
@@ -519,6 +516,9 @@ fn sessions(cfg: &Config) -> Value {
     })
 }
 
+/// The actions hud offers, as the palette lists them. With a project, only
+/// that project's own. No argv: it names install paths and system binaries
+/// outside the project roots, and an agent acts by id.
 fn actions(cfg: &Config, project: Option<&Project>) -> Value {
     let projects = discover(cfg);
     let roots: Vec<&Path> = projects.iter().map(|p| p.root.as_path()).collect();

@@ -479,7 +479,6 @@ impl App {
         }
     }
 
-    // ----- ticking ----------------------------------------------------------
 
     pub fn tick(&mut self, dt: f32) {
         while let Ok(msg) = self.rx.try_recv() {
@@ -598,7 +597,6 @@ impl App {
         let _ = self.wake_systems.send(());
     }
 
-    // ----- commands and dispatch -----------------------------------------
 
     /// Select the next project with uncommitted work, wrapping around.
     fn next_uncommitted(&mut self) {
@@ -831,7 +829,6 @@ impl App {
         }
     }
 
-    // ----- input ------------------------------------------------------------
 
     pub fn on_event(&mut self, ev: Event) {
         match ev {
@@ -954,7 +951,7 @@ impl App {
             self.focus = Focus::Projects;
             return;
         }
-        // Pane tabs: 1 2 3 outside the shell, F1–F3 or alt+1–3 anywhere.
+        // Pane tabs: 1–5 outside the shell, F1–F5 or alt+1–5 anywhere.
         // Mac laptops send the F-keys as brightness and volume unless fn is
         // held, so the digits are the ones that always work.
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -1269,7 +1266,6 @@ impl App {
         scored.into_iter().map(|(_, c)| c).collect()
     }
 
-    // ----- drawing ----------------------------------------------------------
 
     pub fn draw(&mut self, f: &mut Frame) {
         let t = self.t();
@@ -1284,7 +1280,6 @@ impl App {
         let [core, centre, sys] = Layout::horizontal([Constraint::Length(34), Constraint::Fill(2), Constraint::Fill(1)]).areas(body);
         self.draw_core(f, core, &t);
 
-        // Projects table on top, the tabbed pane under it.
         let rows = self.projects.projects.len() as u16 + 3;
         let [proj, pane] = Layout::vertical([Constraint::Max(rows.min(centre.height * 2 / 5).max(6)), Constraint::Fill(1)]).areas(centre);
         let block = frame("projects", &self.projects.status(), &t, self.focus == Focus::Projects);
