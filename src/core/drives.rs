@@ -56,7 +56,7 @@ pub fn list() -> Vec<Drive> {
                 name,
                 stick: false,
                 boot: mount.as_os_str() == "/",
-                device: d.name().to_string_lossy().into_owned(),
+                device: device_of(&mount, &d.name().to_string_lossy()),
                 used: d.total_space().saturating_sub(d.available_space()),
                 total: d.total_space(),
                 fs: d.file_system().to_string_lossy().to_lowercase(),
@@ -69,6 +69,24 @@ pub fn list() -> Vec<Drive> {
     out.dedup_by(|a, b| a.mount == b.mount);
     mark_stick(&mut out, stick.as_deref());
     out
+}
+
+/// The device node behind a mount. sysinfo gives it on Linux but the
+/// volume name on macOS, where statfs has the node.
+#[cfg(target_os = "macos")]
+pub fn device_of(mount: &Path, _name: &str) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(mount.as_os_str().as_bytes()) else { return String::new() };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(st.f_mntfromname.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn device_of(_mount: &Path, name: &str) -> String {
+    name.to_string()
 }
 
 /// The disk a partition is on: /dev/disk4s1 → disk4, /dev/sdb1 → sdb,
@@ -208,5 +226,12 @@ mod tests {
         ];
         mark_stick(&mut ds, Some(Path::new("/Volumes/HUD")));
         assert_eq!(ds.iter().map(|d| d.stick).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_device_is_the_disk_node_not_the_volume_name() {
+        let d = device_of(Path::new("/"), "Macintosh HD");
+        assert!(d.starts_with("/dev/disk"), "{d}");
     }
 }
